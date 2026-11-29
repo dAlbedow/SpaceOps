@@ -12,6 +12,7 @@ import { detectionProbability, retardedPosition, segmentBlocked } from './physic
 import { Rng } from './rng';
 import { dist, dot, norm, sub, unit, V3 } from './vec';
 import { Ident, Ship, Track, World } from './world';
+import { kfInit, kfUpdate, kfErr, kfEllipse, measCov } from './kalman';
 
 export const NEI_SEARCH = 3e-12;  // W/m^2, wide-field search
 export const NEI_TELE_1M = 3e-14; // W/m^2 for a 1 m cued telescope (scales 1/D^2)
@@ -142,45 +143,36 @@ export function sensorsTick(w: World, rng: Rng): void {
 function fuse(w: World, rng: Rng, side: 'B' | 'R', obsMap: Map<number, Obs[]>, kinds: Map<number, 'ship' | 'missile' | 'decoy'>): void {
   const T = w.tracks[side];
   const mesh = NAVIES[side].tech.datalink === 'mesh';
-  for (const [id, list] of obsMap) {
-    const first = list[0];
-    const r = dist(first.obs, first.truthP);
-    let err: number;
-    let q: 1 | 2 | 3;
-    const ranged = list.find((o) => o.range);
-    const prev = T[String(id)];
-    if (ranged) {
-      err = Math.max(5, ranged.sigma * dist(ranged.obs, ranged.truthP));
-      q = 3;
-    } else {
-      // triangulation: best pair of observers (mesh shares everything; hub only nearby pairs)
-      let best = Infinity;
-      for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
-        const a = list[i], b = list[j];
-        if (!mesh && dist(a.obs, b.obs) > 1e8) continue;
-        const ua = unit(sub(a.truthP, a.obs)), ub = unit(sub(b.truthP, b.obs));
-        const s = abs(ua[0] * ub[1] - ua[1] * ub[0]);
-        if (s < 0.05) continue;
-        const e = (Math.max(a.sigma, b.sigma) * Math.max(dist(a.obs, a.truthP), dist(b.obs, b.truthP))) / s;
-        if (e < best) best = e;
-      }
-      if (best < Infinity) { err = best; q = best < 300 && list.some((o) => o.tele) ? 3 : 2; }
-      else {
-        const age = prev ? w.t - prev.first : 0;
-        const kin = (0.3 * r) / sqrt(1 + age / 300);
-        err = Math.max(first.sigma * r, prev ? Math.min(prev.err * 1.02, kin) : kin);
-        q = age > 120 ? 2 : 1;
-        if (first.tele && err < 300) q = 3;
-      }
-    }
-    const e = err / 1.4142;
-    const p: V3 = [first.truthP[0] + rng.normal() * e, first.truthP[1] + rng.normal() * e, 0];
-    const ve = err / 200;
-    const v: V3 = [first.truthV[0] + rng.normal() * ve, first.truthV[1] + rng.normal() * ve, 0];
+  for (const [id, all] of obsMap) {
+    // best observation first; a hub datalink only fuses observers near the best one
+    const list = [...all].sort((a, b) => a.sigma * dist(a.obs, a.truthP) - b.sigma * dist(b.obs, b.truthP));
+    const used = mesh ? list : list.filter((o) => dist(o.obs, list[0].obs) < 1e8);
     const kind = kinds.get(id)!;
-    const tr: Track = prev ?? { id, kind, q, p, v, err, first: w.t, last: w.t, ident: 'U', cls: '?', teleDwell: 0, bearingOnly: q === 1, seenBy: 0, lag: 0 };
-    tr.q = q; tr.p = p; tr.v = v; tr.err = err; tr.last = w.t; tr.bearingOnly = q === 1; tr.seenBy = list.length; tr.lag = first.lag;
-    if (list.some((o) => o.tele) && r < 4e7) tr.teleDwell += 2;
+    const prev = T[String(id)];
+    let kf = prev?.kf;
+    for (const o of used) {
+      const d = sub(o.truthP, o.obs), r = norm(d), ux = d[0] / r, uy = d[1] / r;
+      const sigR = o.range ? 5 : 0.5 * r; // passive sensors measure angles only
+      const sigP = o.sigma * r;
+      const R = measCov(ux, uy, sigR, sigP);
+      // sample the measurement from the same covariance
+      const n1 = rng.normal() * sigR, n2 = rng.normal() * sigP;
+      const z: [number, number] = [o.truthP[0] + ux * n1 - uy * n2, o.truthP[1] + uy * n1 + ux * n2];
+      const t = w.t - o.lag;
+      if (!kf) kf = kfInit(z, R, t, kind === 'missile' ? 6e3 : 3e3, kind === 'missile' ? 40 : 0.4);
+      else kfUpdate(kf, z, R, Math.max(kf.t, t));
+    }
+    if (!kf) continue;
+    const err = kfErr(kf);
+    const q: 1 | 2 | 3 = kf.n < 3 ? 1 : err <= 5e3 ? 3 : err <= 5e5 ? 2 : 1;
+    const first = used[0];
+    const r = dist(first.obs, first.truthP);
+    const tr: Track = prev ?? { id, kind, q, p: [0, 0, 0], v: [0, 0, 0], err, first: w.t, last: w.t, ident: 'U', cls: '?', teleDwell: 0, bearingOnly: true, seenBy: 0, lag: 0, kf, ell: [err, err, 0] };
+    tr.kf = kf;
+    tr.q = q; tr.err = err; tr.last = w.t; tr.bearingOnly = q === 1; tr.seenBy = used.length; tr.lag = first.lag;
+    tr.p = [kf.x[0], kf.x[1], 0]; tr.v = [kf.x[2], kf.x[3], 0];
+    tr.ell = kfEllipse(kf);
+    if (used.some((o) => o.tele) && r < 4e7) tr.teleDwell += 2;
     identify(w, side, tr);
     T[String(id)] = tr;
   }

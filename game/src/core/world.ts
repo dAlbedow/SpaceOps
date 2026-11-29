@@ -2,6 +2,7 @@
 import { Rail } from './bodies';
 import { Design, Derived, Side, WeaponDef, Zone, MissileType } from './components';
 import { V3 } from './vec';
+import type { KF } from './kalman';
 
 export type SubName = 'drive' | 'kick' | 'reactor' | 'radiators' | 'sensors' | 'tanks' | 'crew' | 'magazine' | 'weapons';
 export const SUBS: SubName[] = ['drive', 'kick', 'reactor', 'radiators', 'sensors', 'tanks', 'crew', 'magazine', 'weapons'];
@@ -102,6 +103,8 @@ export interface Track {
   bearingOnly: boolean;
   seenBy: number;      // number of observers this tick
   lag: number;         // light delay on the last observation, s
+  kf: KF;              // Kalman filter state
+  ell: [number, number, number]; // 1-sigma error ellipse: semi-major, semi-minor (m), angle (rad)
 }
 
 export interface LogEntry { t: number; side: Side | 'all'; msg: string; kind: 'info' | 'warn' | 'kill' | 'roe' | 'event' }

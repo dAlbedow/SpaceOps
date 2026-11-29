@@ -187,7 +187,12 @@ function draw(): void {
     const [x, y] = scr(tr.p);
     const col = IDC[tr.ident] ?? '#ccc';
     g.strokeStyle = col; g.fillStyle = col;
-    if (view.err && tr.err * view.scale > 3) { g.globalAlpha = 0.25; g.beginPath(); g.arc(x, y, tr.err * view.scale, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1; }
+    if (view.err && tr.err * view.scale > 3) {
+      // 1-sigma Kalman error ellipse: long along the line of sight for passive-only tracks
+      const [ea, eb, th] = tr.ell ?? [tr.err, tr.err, 0];
+      const rotA = th + (view.rot ? -moonAngle(t) : 0);
+      g.globalAlpha = 0.3; g.beginPath(); g.ellipse(x, y, Math.max(1, ea * view.scale), Math.max(1, eb * view.scale), -rotA, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1;
+    }
     if (tr.kind === 'missile') { g.beginPath(); g.moveTo(x, y - 3); g.lineTo(x + 3, y + 3); g.lineTo(x - 3, y + 3); g.closePath(); g.fill(); continue; }
     g.beginPath(); g.moveTo(x, y - 6); g.lineTo(x + 6, y); g.lineTo(x, y + 6); g.lineTo(x - 6, y); g.closePath(); tr.bearingOnly ? g.stroke() : g.fill();
     // velocity leader: one hour of motion (relative to the view frame)
@@ -464,7 +469,7 @@ function contHTML(): string {
     return `<tr class="click ${sel?.kind === 'track' && sel.id === tr.id ? 'sel' : ''}" data-act="selTrack" data-arg="${tr.id}"><td style="color:${IDC[tr.ident]}">T${tr.id}</td><td>${esc(tr.cls)}</td><td style="color:${IDC[tr.ident]}">${identLabel(tr.ident)}</td><td>q${tr.q}</td><td>${fD(r)}</td><td class="sub">±${fD(tr.err)}</td><td class="sub">${cpa}</td></tr>`;
   }).join('');
   const t = selTrack();
-  const det = t ? `<h3>Track T${t.id}</h3><dl class="kv"><dt>Identity</dt><dd>${identLabel(t.ident)} — ${esc(t.cls)}</dd><dt>Quality</dt><dd>${['', 'bearing only', 'IR track (range estimated)', 'fire control'][t.q]} · error ±${fD(t.err)} · seen by ${t.seenBy}</dd>
+  const det = t ? `<h3>Track T${t.id}</h3><dl class="kv"><dt>Identity</dt><dd>${identLabel(t.ident)} — ${esc(t.cls)}</dd><dt>Quality</dt><dd>${['', 'detection (range unknown)', 'track', 'fire control'][t.q]} · error ellipse ${fD(t.ell?.[0] ?? t.err)} × ${fD(t.ell?.[1] ?? t.err)} · ${t.seenBy} sensor${t.seenBy === 1 ? '' : 's'} · ${t.kf?.n ?? 0} updates</dd>
     <dt>Light delay</dt><dd>${t.lag.toFixed(2)} s (you see where it was)</dd><dt>Telescope dwell</dt><dd>${t.teleDwell.toFixed(0)} s ${t.teleDwell >= 120 ? '(class inspected)' : ''}</dd><dt>Last seen</dt><dd>${((S.t - t.last)).toFixed(0)} s ago</dd></dl>
     <div class="row"><button data-act="tele" title="Point the selected ship's telescope at this contact (classification, fire control)">Cue telescope</button><button data-act="tab" data-arg="wpn">Salvo…</button><button data-act="intercept">Intercept (kick)</button></div>` : '';
   return `${det}<h3>Contacts (${list.length})</h3><p class="sub">Positions are light-delayed and noisy. Hostile needs evidence: a kick burn, weapons fire, a navy transponder or a telescope inspection.</p><table><tr><th>ID</th><th>Class</th><th>Ident</th><th>Q</th><th>Range</th><th>Error</th><th>Closest approach</th></tr>${rows}</table>`;

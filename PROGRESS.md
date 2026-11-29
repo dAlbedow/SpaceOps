@@ -30,17 +30,24 @@ missiles with seekers and decoys, point defence; two-drive pilot with continuous
 transfers; doctrine AI with time-on-target strikes; three hidden plans; save/load/replay;
 side-bar interface (Ship, Plan, Fleet, Contacts, Salvo, Design, Objectives), worker simulation.
 
-Balance (9 AI-vs-AI games, seeds 1-3): screen plan favours the Atlantic Federation (3-0),
-shadow and mimic favour Meridian (4 wins, 1 draw, 1 loss). Overall roughly even.
+v0.2.1 (29 Nov 2026): mass-driver launches use an escape-speed first guess and clear the Moon;
+terrain avoidance ignores a launch from the surface; missiles pace their cruise speed to a planned
+time on target; the screen plan fields two more Kestrels, concentrates on one ship and only closes
+once the defenders are hurt (or for a final assault from H+38); maneuver nodes on the map with
+prograde and normal drag handles, a post-burn path and closest approach to the selected contact;
+tracks use the M0 constant-velocity Kalman filter (passive sensors measure angles only, so a lone
+sensor cannot range a target and two at different bearings triangulate), drawn as error ellipses.
 
-Open issues: mass-driver drones sometimes hit the Moon; lasers dominate slow missiles at
-short range (balance depends on retarget time and decoys); track fusion is a noisy error model,
-not a Kalman filter; no maneuver-node drag handles on the map yet; Design edits apply to the next
-game only.
+Balance (9 AI-vs-AI games, seeds 1-3): Meridian 5, Atlantic 4 (screen 1-2, shadow 2-1, mimic 2-1
+for Meridian-Atlantic).
 
-Next: drag-handle maneuver nodes, operational layer (D19), more navies and scenarios, Kalman
-tracking from M0, wider tournaments.
+Open issues: lasers dominate slow missiles at short range (balance depends on retarget time and
+decoys); Design edits apply to the next game only; long fusion burns at a node are previewed as
+impulsive.
+
+Next: operational layer (D19), more navies and scenarios, wider tournaments, multiplayer (WEGO).
 
 ## Session log
 
 - 2026-11-28: v0.2 TypeScript build (scaffold, core, UI, tests) on branch v0.2-typescript.
+- 2026-11-29: v0.2.1 (Moon-safe mass driver, time-on-target pacing, screen balance, map nodes, Kalman tracks).
