@@ -1,0 +1,20 @@
+name: game
+on:
+  push:
+    paths: ['game/**', 'proto/vectors/**', '.github/workflows/game.yml']
+  pull_request:
+    paths: ['game/**', 'proto/vectors/**', '.github/workflows/game.yml']
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: game } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with: { name: spaceops-html, path: game/dist/spaceops.html }

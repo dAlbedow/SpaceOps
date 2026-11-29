@@ -218,7 +218,7 @@ export function actuate(s: Ship, c: Control, dt: number): void {
 }
 
 /** Plan a transfer: the Lambert departure delta-v and the order to fly it. */
-export function planTransfer(w: World, s: Ship, ref: RefPoint, hours: number, drive: DriveSel): { dv: number; ok: boolean; order: Order; v0: V3; miss: number; minHours: number } {
+export function planTransfer(w: World, s: Ship, ref: RefPoint, hours: number, drive: DriveSel): { dv: number; ok: boolean; order: Order; v0: V3; miss: number; minHours: number; avail?: number; dv1?: number } {
   const T = hours * 3600;
   const goal = refState(w, ref, s.side, w.t + T);
   const order: Order = { type: 'transfer', ref, arrive: w.t + T, drive, replan: 0 };
@@ -230,13 +230,16 @@ export function planTransfer(w: World, s: Ship, ref: RefPoint, hours: number, dr
     const vc = a > 0 ? cruiseSpeed(D, T, a) : 0;
     const dvAvail = s.design.fusion ? s.design.fusion.ve * log(s.mass / Math.max(1, s.mass - s.fusionProp)) : 0;
     const dv = 2 * vc + norm(sub(goal.v, s.v));
-    return { dv, ok: T >= minT && dv <= dvAvail, order, v0: s.v, miss: 0, minHours: minT / 3600 };
+    return { dv, ok: T >= minT && dv <= dvAvail, order, v0: s.v, miss: 0, minHours: minT / 3600, avail: dvAvail };
   }
   const sol = lambert(s.p, goal.p, w.t, T);
   const dv1 = norm(sub(sol.v0, s.v));
   const dv2 = norm(sub(goal.v, sol.vT));
   (order as Extract<Order, { type: 'transfer' }>).vReq = sol.v0;
-  return { dv: dv1 + dv2, ok: sol.ok, v0: sol.v0, miss: sol.miss, order, minHours: 0 };
+  const K = KICK[s.design.kick.type];
+  const dry = s.mass - s.fusionProp;
+  const kickAvail = K.ve * log(dry / Math.max(1, dry - s.kickProp));
+  return { dv: dv1 + dv2, ok: sol.ok && dv1 + dv2 <= kickAvail, v0: sol.v0, miss: sol.miss, order, minHours: 0, avail: kickAvail, dv1 };
 }
 
 export { lpoint };

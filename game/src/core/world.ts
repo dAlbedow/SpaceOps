@@ -103,7 +103,7 @@ export interface Track {
 }
 
 export interface LogEntry { t: number; side: Side | 'all'; msg: string; kind: 'info' | 'warn' | 'kill' | 'roe' | 'event' }
-export interface Score { B: number; R: number; detail: { t: number; side: Side; pts: number; why: string }[] }
+export interface Score { B: number; R: number; detail: { t: number; side: 'B' | 'R'; pts: number; why: string }[] }
 
 export interface World {
   version: string;

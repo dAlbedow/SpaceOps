@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SpaceOps v0.2 — Lagrange Watch</title>
+<style>/*CSS*/</style></head>
+<body>
+<div id="top">
+ <span id="phase">PAUSED</span><span id="clock">H+00:00:00</span>
+ <div class="seg" id="spd"><button data-s="0" title="Pause (Space)">❚❚</button><button data-s="10">10×</button><button data-s="60">60×</button><button data-s="300">300×</button><button data-s="1000">1000×</button><button data-s="3000">3000×</button></div>
+ <span id="score"></span>
+ <div class="seg"><button data-l="rot" class="on" title="Rotating frame: the Earth–Moon line stays fixed (R)">Rotating</button><button data-l="traj" class="on" title="Trails and predicted paths">Paths</button><button data-l="err" class="on" title="Track error circles">Errors</button><button data-l="zones" class="on" title="Laser kill zone and coilgun reach of the selected ship">Zones</button><button data-l="labels" class="on">Labels</button></div>
+ <button id="rulerb" title="Measure distance and light time (or Shift-drag)">📏</button><button data-l="follow" title="Keep the selection centred (C)">⌖</button>
+ <span class="grow"></span>
+ <div class="seg"><button data-win="db">Database</button><button data-win="set">Game</button></div>
+</div>
+<canvas id="cv"></canvas>
+<aside id="side"><div id="sgrip" title="Drag to resize"></div><div id="stabs"></div><div id="spane"></div>
+<div id="slog"><div class="sh"><b>Log</b><button id="logmin" title="Collapse the log">▾</button></div><div class="wb" id="b-log"></div></div></aside>
+<div class="win" id="w-db" style="left:60px;top:70px;width:760px;height:520px"><div class="wh"><b>Database</b><button class="wx" title="Close (Esc)">✕</button></div><div class="wb"></div></div>
+<div class="win" id="w-set" style="left:120px;top:90px;width:440px;height:470px"><div class="wh"><b>Game</b><button class="wx" title="Close (Esc)">✕</button></div><div class="wb"></div></div>
+<div id="ov"></div><div id="tip"></div><div id="toast"></div>
+<script>/*JS*/</script>
+</body></html>
