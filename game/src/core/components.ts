@@ -247,7 +247,7 @@ export const DESIGNS: Record<string, Design> = {
     armour: { bow: [L('ablative', 0.06), L('whipple', 0.3), L('bulk', 0.12)], port: [L('ablative', 0.02), L('whipple', 0.2), L('bulk', 0.04)], stbd: [L('ablative', 0.02), L('whipple', 0.2), L('bulk', 0.04)], aft: [L('whipple', 0.2)] },
     telescope: 2, lidarW: 2e6,
     weapons: [
-      { kind: 'laser', name: 'UV main laser', beamW: 8e6, lambda: 300e-9, aperture: 3, role: 'main', eff: 0.3 },
+      { kind: 'laser', name: 'UV main laser', beamW: 6e6, lambda: 300e-9, aperture: 2.5, role: 'main', eff: 0.3 },
       { kind: 'laser', name: 'PD laser A', beamW: 2e6, lambda: 350e-9, aperture: 1, role: 'pd', eff: 0.3 },
       { kind: 'laser', name: 'PD laser B', beamW: 2e6, lambda: 350e-9, aperture: 1, role: 'pd', eff: 0.3 },
       { kind: 'flak', name: 'Flak coilgun', range: 60e3, pk: 0.2, rof: 1, ammo: 400 },
@@ -286,8 +286,9 @@ export const DESIGNS: Record<string, Design> = {
     armour: { bow: [L('ablative', 0.05), L('whipple', 0.25), L('bulk', 0.08)], port: [L('ablative', 0.01), L('whipple', 0.15), L('bulk', 0.03)], stbd: [L('ablative', 0.01), L('whipple', 0.15), L('bulk', 0.03)], aft: [L('whipple', 0.1)] },
     telescope: 1.0, lidarW: 1e6,
     weapons: [
-      { kind: 'laser', name: 'Main laser', beamW: 5e6, lambda: 350e-9, aperture: 2, role: 'main', eff: 0.3 },
-      { kind: 'laser', name: 'PD laser', beamW: 2e6, lambda: 350e-9, aperture: 1, role: 'pd', eff: 0.3 },
+      { kind: 'laser', name: 'Main laser', beamW: 6e6, lambda: 350e-9, aperture: 2.5, role: 'main', eff: 0.3 },
+      { kind: 'laser', name: 'PD laser A', beamW: 2e6, lambda: 350e-9, aperture: 1, role: 'pd', eff: 0.3 },
+      { kind: 'laser', name: 'PD laser B', beamW: 2e6, lambda: 350e-9, aperture: 1, role: 'pd', eff: 0.3 },
       { kind: 'flak', name: 'Flak coilgun', range: 60e3, pk: 0.2, rof: 1, ammo: 300 },
       { kind: 'missiles', name: 'Sparrow cells', cells: 12, missile: 'sparrow' },
     ],
@@ -302,8 +303,8 @@ export const DESIGNS: Record<string, Design> = {
     telescope: 0.8, lidarW: 5e5,
     weapons: [
       { kind: 'laser', name: 'PD laser', beamW: 2e6, lambda: 350e-9, aperture: 1, role: 'pd', eff: 0.3 },
-      { kind: 'missiles', name: 'Sparrow cells', cells: 32, missile: 'sparrow' },
-      { kind: 'missiles', name: 'Lance cells', cells: 8, missile: 'lance' },
+      { kind: 'missiles', name: 'Lance cells', cells: 20, missile: 'lance' },
+      { kind: 'missiles', name: 'Sparrow cells', cells: 16, missile: 'sparrow' },
     ],
     decoys: 4, drones: 0, transponder: 'MCS Kestrel',
   },

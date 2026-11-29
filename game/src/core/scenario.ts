@@ -8,7 +8,7 @@ import { A_MOON, R_GEO } from './constants';
 import { DESIGNS, Design, NAVIES } from './components';
 import { lambert } from './lambert';
 import { Rng } from './rng';
-import { makeShip, VERSION } from './sim';
+import { makeShip, VERSION, command, step } from './sim';
 import { setMoteSpawner } from './ai';
 import { add, V3 } from './vec';
 import { Structure, World, Ship } from './world';
@@ -152,4 +152,14 @@ export function briefing(w: World, side: 'B' | 'R'): string {
   return `You command the ${NAVIES.R.name}. Your plan: ${own.name}. ${own.brief} ` +
     `Seize or disable the Waypoint depot at L1 within 48 hours without hitting the Helios Array, Concordia Habitat or neutral freighters. ` +
     `Atlantic reinforcements are expected from GEO around H+34: strike before they arrive.`;
+}
+
+/** Rebuild a battle from its seed and the player's logged orders (shareable replays). */
+export function replay(seed: number, player: 'B' | 'R', coa: CoaId, orders: World['orders'], untilT: number): World {
+  const w = newWorld(seed, player, coa);
+  let i = 0;
+  const apply = () => { while (i < orders.length && orders[i].t <= w.t) { const o = orders[i++]; command(w, o.side, o.cmd, true); } };
+  apply();
+  while (!w.over && w.t < untilT) { step(w); apply(); }
+  return w;
 }
