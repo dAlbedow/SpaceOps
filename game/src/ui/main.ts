@@ -44,7 +44,7 @@ let customDesigns: Record<string, Design> = {};
 let designCls = 'Constellation';
 let lastPaneRender = 0;
 let toastT = 0;
-let downloads: { save: (name: string, data: string, mime?: string) => Promise<unknown> } | null = null;
+let downloads: { save: (f: { filename: string; data: string }) => Promise<unknown> } | null = null;
 
 // ------------------------------------------------------------ messages
 function onMsg(m: OutMsg): void {
@@ -571,7 +571,7 @@ function toast(msg: string, bad = false): void {
 // ------------------------------------------------------------ files
 async function saveFile(name: string, data: string): Promise<void> {
   try {
-    if (downloads) { await downloads.save(name, data, 'application/json'); toast(`Saved ${name}`); return; }
+    if (downloads) { await downloads.save({ filename: name, data }); toast(`Saved ${name}`); return; }
   } catch { /* fall back to a link */ }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
