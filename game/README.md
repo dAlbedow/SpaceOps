@@ -1,7 +1,9 @@
-# SpaceOps v0.2 (TypeScript)
+# SpaceOps v0.3 (TypeScript)
 
-Hard sci-fi task-force command in cislunar space, the 2250s. Scenario: **Lagrange Watch** — hold
-the L1 propellant depot for 48 hours against a Meridian Commonwealth force with a hidden plan.
+Hard sci-fi task-force command in cislunar space, the 2250s. Scenarios: **First Watch** (tutorial:
+escort a tanker into L1 against a boarding cutter) and **Lagrange Watch** (hold the L1 propellant
+depot for 48 hours against a Meridian Commonwealth force with a hidden plan). Time is turn-based
+with interrupts; weapons can be run by hand; an engagement planner prices every intercept.
 
 ```
 npm install
@@ -24,7 +26,8 @@ npm run build      # dist/spaceops.html: one self-contained page
   - `pilot.ts` attitude, two drives, transfers (continuous-thrust and Lambert), terrain avoidance
   - `lambert.ts` Lambert problem solved by shooting in the Earth–Moon field
   - `ai.ts` doctrine autopilots, time-on-target fire control, mass driver
-  - `scenario.ts` Lagrange Watch, the three hidden plans, briefing, replay
+  - `scenario.ts` Lagrange Watch, the three hidden plans, the First Watch tutorial, briefing, replay
+  - `escortRules.ts` tutorial rules (boarding, docking); `engage.ts` engagement planner; `kalman.ts` track filter
 - `src/ui/` — interface; the simulation runs in a Web Worker (`engine.ts`, `host.ts`).
 - `test/` — tests (plain functions, own harness, bundled with esbuild).
 - `tools/` — headless runners used for balancing (`tourney.ts`, `run.ts`).

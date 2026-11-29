@@ -12,7 +12,8 @@ import { makeShip, VERSION, command, step } from './sim';
 import { setMoteSpawner } from './ai';
 import { add, V3 } from './vec';
 import { Structure, World, Ship } from './world';
-import { cos, sin } from './dmath';
+import { cos, sin, atan2 } from './dmath';
+import { escortBriefing } from './escortRules';
 
 export const COAS = {
   screen: { name: 'Mass-driver salvo screen', brief: 'Missile barges and destroyers advance openly from the Moon behind waves of mass-driver drones and decoys.' },
@@ -46,7 +47,7 @@ export function newWorld(seed: number, player: 'B' | 'R' = 'B', coa?: CoaId): Wo
   const others = (['screen', 'shadow', 'mimic'] as CoaId[]).filter((c) => c !== plan);
   const intel = honest ? plan : others[rng.int(2)];
   const w: World = {
-    version: VERSION, seed, t: 0, dt: 10, rng: [0, 0, 0, 0], nextId: 1,
+    version: VERSION, scenario: 'lagrange', seed, t: 0, dt: 10, rng: [0, 0, 0, 0], nextId: 1,
     ships: [], missiles: [], slugs: [], decoys: [], structs: [],
     tracks: { B: {}, R: {} }, log: [], score: { B: 0, R: 0, detail: [] },
     coa: plan, intel, player, over: false, result: '', events: [], control: { B: 0, R: 0 },
@@ -141,6 +142,7 @@ setMoteSpawner((w: World, p: V3, v: V3, k: number) => {
 });
 
 export function briefing(w: World, side: 'B' | 'R'): string {
+  if (w.scenario === 'escort') return escortBriefing(w);
   const c = COAS[w.intel as CoaId];
   if (side === 'B') {
     return `You command the ${NAVIES.B.name}. Hold the Waypoint propellant depot at Earth-Moon L1 for 48 hours. ` +
@@ -156,11 +158,55 @@ export function briefing(w: World, side: 'B' | 'R'): string {
 }
 
 /** Rebuild a battle from its seed and the player's logged orders (shareable replays). */
-export function replay(seed: number, player: 'B' | 'R', coa: CoaId, orders: World['orders'], untilT: number): World {
-  const w = newWorld(seed, player, coa);
+export function replay(seed: number, player: 'B' | 'R', coa: CoaId, orders: World['orders'], untilT: number, scenario: World['scenario'] = 'lagrange'): World {
+  const w = scenario === 'escort' ? newEscort(seed) : newWorld(seed, player, coa);
   let i = 0;
   const apply = () => { while (i < orders.length && orders[i].t <= w.t) { const o = orders[i++]; command(w, o.side, o.cmd, true); } };
   apply();
   while (!w.over && w.t < untilT) { step(w); apply(); }
+  return w;
+}
+
+// ------------------------------------------------------------ tutorial: First Watch (escort)
+/**
+ * Tutorial scenario "First Watch": the frigate Halyard escorts the freighter Marigold into the
+ * L1 depot. A cutter running dark wants to board her; the lunar mass driver may join in.
+ * About ten hours; teaches sensors, identification, turns, the engagement planner and fire control.
+ */
+export function newEscort(seed: number): World {
+  const rng = new Rng(seed ^ 0x5eed);
+  const w: World = {
+    version: VERSION, scenario: 'escort', seed, t: 0, dt: 10, rng: [0, 0, 0, 0], nextId: 1,
+    ships: [], missiles: [], slugs: [], decoys: [], structs: [],
+    tracks: { B: {}, R: {} }, log: [], score: { B: 0, R: 0, detail: [] },
+    coa: 'escort', intel: 'escort', player: 'B', over: false, result: '', events: [], control: { B: 0, R: 0 },
+    endT: 11 * 3600, orders: [], lastSensor: 0, flags: {}, stats: {}, sched: [],
+  };
+  const depot = structure(w, 'B', 'Waypoint Depot (L1)', 'depot', { kind: 'lpoint', point: 'L1' }, false, 400);
+  structure(w, 'N', 'Helios Array (GEO)', 'array', { kind: 'earthOrbit', r: R_GEO, phase: 0.35 }, true, 3000);
+  structure(w, 'N', 'Concordia Habitat (L4)', 'habitat', { kind: 'lpoint', point: 'L4' }, true, 2000);
+  const term = structure(w, 'R', 'Shackleton Terminal (mass driver)', 'terminal', { kind: 'moonSurface', angle: 0.6 }, false, 1500);
+  // Marigold: inbound from the Earth side, cruising at 1.4 km/s toward the depot
+  const off: V3 = [-3.0e7, 7e6, 0];
+  const [fp, fv] = atL('L1', off);
+  const dirRot: V3 = [-off[0], -off[1], 0];
+  const n = Math.sqrt(dirRot[0] * dirRot[0] + dirRot[1] * dirRot[1]);
+  const u: V3 = [dirRot[0] / n, dirRot[1] / n, 0]; // at t = 0 the rotating and inertial axes coincide
+  const fr = makeShip(w, DESIGNS.Tanker, 'N', 'Marigold', fp, [fv[0] + u[0] * 1100, fv[1] + u[1] * 1100, 0], 'convoy', atan2(u[1], u[0]));
+  fr.transponder = 'Tanker Marigold'; fr.dest = depot.id; fr.arriveT = 8 * 3600;
+  // Halyard, 600 km ahead of her on the same course
+  const hp: V3 = [fp[0] + u[0] * 5e5 - u[1] * 3e5, fp[1] + u[1] * 5e5 + u[0] * 3e5, 0];
+  const h = makeShip(w, DESIGNS.Halyard, 'B', 'Halyard', hp, [...fr.v] as V3, 'escort', atan2(u[1], u[0]));
+  h.station = { kind: 'ent', id: fr.id, offset: [u[0] * 5e5, u[1] * 5e5, 0] };
+  // the cutter: dark, coasting, 11,000 km off the lane on the Moon side
+  const cp: V3 = [fp[0] + u[0] * 0.7e7 + u[1] * 0.9e7, fp[1] + u[1] * 0.7e7 - u[0] * 0.9e7, 0];
+  const cv0: V3 = [-N_MOON * cp[1], N_MOON * cp[0], 0]; // co-rotating, like everything else on the lane
+  const c = makeShip(w, DESIGNS.Cutter, 'R', 'Cutter Jinghai', cp, cv0, 'cutter', 0);
+  c.transponder = ''; c.goT = rng.range(0.5, 0.8) * 3600; c.arriveT = c.goT + rng.range(3.0, 3.6) * 3600;
+  c.dest = fr.id;
+  // the mass driver sends two Motes after Marigold later on
+  w.flags.mdLeft = 2; w.flags.mdNext = rng.range(1.5, 1.9) * 3600; w.flags.mdGap = 400; w.flags.mdTof = 3.0 * 3600; w.flags.mdTarget = fr.id;
+  w.flags.terminal = term.id; w.flags.marigold = fr.id; w.flags.escortShip = h.id; w.flags.cutter = c.id;
+  w.rng = rng.state();
   return w;
 }

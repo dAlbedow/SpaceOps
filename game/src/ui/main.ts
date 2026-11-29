@@ -11,6 +11,7 @@ import { DESIGNS, Design, derive, NAVIES, MISSILES, ZONES, ARMOUR, HULLS, KICK, 
 import { COAS, CoaId } from '../core/scenario';
 import { identLabel } from '../core/sensors';
 import { closestApproach } from '../core/physics';
+import { strikeEstimate } from '../core/sim';
 import type { Ship, Track, RefPoint, Command, Order, DriveSel } from '../core/world';
 import { V3 } from '../core/vec';
 
@@ -38,6 +39,8 @@ const trails = new Map<number, { t: number; p: V3 }[]>();
 let planPath: V3[] = [];
 let planResult: { dv: number; ok: boolean; minHours: number; order: Order; miss: number; avail: number } | null = null;
 let planReq = 0;
+let engReq = 0;
+let engReport: import('../core/engage').EngageReport | null = null;
 let ruler: { a: V3; b: V3 } | null = null;
 /** Maneuver node being edited: time ahead, prograde and normal delta-v (m/s), drive. */
 let node: { ship: number; dtH: number; pro: number; nor: number; drive: DriveSel } | null = null;
@@ -63,12 +66,16 @@ function onMsg(m: OutMsg): void {
     }
     case 'saved': saveFile(m.name, m.json); break;
     case 'planned': if (m.id === planReq) { planPath = m.path; planResult = { dv: m.dv, ok: m.ok, minHours: m.minHours, order: m.order as Order, miss: m.miss, avail: m.avail }; renderPane(true); } break;
+    case 'engaged': if (m.id === engReq) { engReport = m.report; renderPane(true); } break;
     case 'leak': leakForecast = { key: String(m.id), pAny: m.pAny, mean: m.mean }; renderPane(true); break;
     case 'error': toast(m.msg, true); break;
     case 'slow': toast(`Slowed to 30×: ${m.why}`); break;
+    case 'stopped': if (m.why !== 'Turn complete') toast(`Stopped at ${fT(m.t)}: ${m.why}`); interrupts.unshift({ t: m.t, why: m.why }); interrupts.length = Math.min(interrupts.length, 30); break;
   }
 }
 let debriefShown = false;
+const interrupts: { t: number; why: string }[] = [];
+let lastAdvance = 300;
 
 function send(cmd: Command): void { host.send({ type: 'cmd', cmd }); }
 
@@ -98,6 +105,10 @@ function unscr(px: number, py: number): V3 {
 }
 function fitView(): void {
   const c = cv();
+  if (S?.scenario === 'escort') {
+    const h = S.ships.find((x) => x.id === S!.flags.escortShip);
+    if (h) { const [x, y] = toView(h.p); view.cx = x + 1.2e7; view.cy = y; view.scale = c.width / devicePixelRatio / 6e7; return; }
+  }
   view.cx = 2.0e8; view.cy = 0;
   view.scale = Math.min(c.width / devicePixelRatio / 5.4e8, c.height / devicePixelRatio / 2.4e8);
 }
@@ -333,8 +344,9 @@ function nodeReadout(): string {
   return `<p>Node at ${fT(g.tN)}: Δv ${fV(g.mag)} of ${fV(avail)} available; burn ${burnS < 120 ? burnS.toFixed(0) + ' s' : (burnS / 3600).toFixed(1) + ' h'}${burnS > 600 ? ' <span class="warn">(long burn: the orange path is the impulsive approximation)</span>' : ''}${g.mag > avail ? ' <span class="bad">exceeds the budget</span>' : ''}.</p>`;
 }
 
-const selShip = (): Ship | undefined => (sel?.kind === 'ship' && S ? S.ships.find((s) => s.id === sel!.id && s.alive) : undefined);
-const selTrack = (): Track | undefined => (sel?.kind === 'track' && S ? S.tracks[String(sel.id)] : undefined);
+/** The working ship and contact: the latest of each that was selected (a contact selection keeps the ship). */
+const selShip = (): Ship | undefined => (S ? S.ships.find((s) => s.id === (sel?.kind === 'ship' ? sel.id : lastShipSel) && s.alive) : undefined);
+const selTrack = (): Track | undefined => (S ? S.tracks[String(sel?.kind === 'track' ? sel.id : lastTrackSel)] : undefined);
 function selPos(): V3 | undefined {
   if (!S || !sel) return;
   if (sel.kind === 'ship') return selShip()?.p;
@@ -343,7 +355,7 @@ function selPos(): V3 | undefined {
 }
 
 // ------------------------------------------------------------ side bar panes
-const TABS: [string, string, string][] = [['ship', 'Ship', 'U'], ['plan', 'Plan', 'P'], ['fleet', 'Fleet', 'F'], ['cont', 'Contacts', 'N'], ['wpn', 'Salvo', 'M'], ['design', 'Design', 'D'], ['obj', 'Objectives', 'O']];
+const TABS: [string, string, string][] = [['ship', 'Ship', 'U'], ['plan', 'Plan', 'P'], ['fleet', 'Fleet', 'F'], ['cont', 'Contacts', 'N'], ['wpn', 'Fire', 'M'], ['design', 'Design', 'D'], ['obj', 'Objectives', 'O']];
 
 function renderPane(force = false): void {
   if (!S) return;
@@ -354,13 +366,14 @@ function renderPane(force = false): void {
   if (!force && (tab === 'design' || tab === 'plan') && typing) return;
   lastPaneRender = now;
   const el = $('#b-' + tab);
-  const html = tab === 'ship' ? shipHTML() : tab === 'plan' ? planHTML() : tab === 'fleet' ? fleetHTML() : tab === 'cont' ? contHTML() : tab === 'wpn' ? salvoHTML() : tab === 'design' ? designHTML() : objHTML();
+  const html = tab === 'ship' ? shipHTML() : tab === 'plan' ? planHTML() : tab === 'fleet' ? fleetHTML() : tab === 'cont' ? contHTML() : tab === 'wpn' ? fireHTML() : tab === 'design' ? designHTML() : objHTML();
   if (tab === 'design' && !force && el.dataset.cls === designCls && el.innerHTML) { updateDesignStats(); }
-  else if (tab === 'plan' && !force && el.innerHTML && el.dataset.ship === String(sel?.id)) { /* keep the form; result area is refreshed on demand */ }
-  else { el.innerHTML = html; el.dataset.cls = designCls; el.dataset.ship = String(sel?.id); }
+  else if (tab === 'plan' && !force && el.innerHTML && el.dataset.ship === `${lastShipSel}/${lastTrackSel}`) { /* keep the form; result area is refreshed on demand */ }
+  else { el.innerHTML = html; el.dataset.cls = designCls; el.dataset.ship = `${lastShipSel}/${lastTrackSel}`; }
   $('#b-log').innerHTML = logHTML();
+  const tut = $('#tut'); const th = tutHTML(); tut.innerHTML = th; tut.style.display = th ? 'block' : 'none';
   $('#clock').textContent = fT(S.t);
-  $('#phase').textContent = S.over ? 'ENDED' : S.speed > 0 ? 'RUNNING' : 'PAUSED';
+  $('#phase').textContent = S.over ? 'ENDED' : S.advanceTo != null ? 'TURN → ' + fT(S.advanceTo).slice(2) : S.speed > 0 ? 'RUNNING' : 'PAUSED';
   document.querySelectorAll<HTMLButtonElement>('#spd button').forEach((b) => b.classList.toggle('on', Number(b.dataset.s) === S!.speed));
   $('#score').innerHTML = `<span style="color:${NAVIES.B.color}">${S.score.B}</span> : <span style="color:${NAVIES.R.color}">${S.score.R}</span>`;
 }
@@ -430,7 +443,12 @@ function planHTML(): string {
   const r = planResult;
   const res = r ? `<p>${r.ok ? '<span class="good">Feasible</span>' : '<span class="bad">Not feasible</span>'}: Δv ≈ ${fV(r.dv)} (available ${fV(r.avail)})${r.minHours ? `, minimum time with this drive ≈ ${r.minHours.toFixed(1)} h` : ''}${isFinite(r.miss) && r.miss > 0 ? `, Lambert miss ${fD(r.miss)}` : ''}</p>
     <div class="row"><button data-act="planExec" ${r.ok ? '' : 'class="bad"'} title="Give the order">Execute</button><button data-act="planClear">Clear</button></div>` : '';
-  return `<h3>Transfer — ${esc(s.name)}</h3>
+  const t = lastTrackSel != null ? S!.tracks[String(lastTrackSel)] : undefined;
+  const eng = `<h3>Engagement planner${t ? ` — T${t.id} ${esc(t.cls)}` : ''}</h3>
+  ${t ? `<p class="sub">Intercept options against the selected contact over the next day: Δv, passing speed, and time spent inside each side's useful laser range. Fast passes trade exposure for speed; a standoff holds a distance.</p>
+  <div class="row"><select id="en-mode"><option value="pass">Fast pass</option><option value="standoff">Standoff</option></select><input id="en-so" type="number" value="3000" step="500" style="width:80px"> km
+  <select id="en-drive"><option value="kick">kick</option><option value="transit">fusion</option></select><button data-act="engage">Compute options</button></div>${engHTML()}` : '<p class="sub">Select a contact (map or Contacts) to plan an engagement.</p>'}`;
+  return `${eng}<h3>Transfer — ${esc(s.name)}</h3>
   <p class="sub">Milli-g fusion transfers are flown as accelerate–cruise–brake, timed to arrive on schedule. Kick-stage transfers are Lambert arcs through the Earth–Moon field (shooting solver), previewed in green.</p>
   <div class="lbl">Destination</div><select id="pl-dest">${dests.map(([v, n]) => `<option value="${v}">${esc(n)}</option>`).join('')}</select>
   <div class="row"><span class="lbl">Arrive in</span><input id="pl-h" type="number" min="0.5" max="48" step="0.5" value="12" style="width:70px"> h
@@ -450,6 +468,25 @@ function planHTML(): string {
   <select id="bn-drive"><option value="kick">kick</option><option value="transit">fusion</option></select><button data-act="burn">Burn</button></div>
   <h3>Station keeping</h3>
   <div class="row"><button data-act="holdDepot">Hold at the depot</button><button data-act="holdHere">Hold here (co-rotating)</button></div>`;
+}
+
+function engHTML(): string {
+  const r = engReport;
+  if (!r) return '';
+  const W = 330, H = 110, maxDv = Math.max(r.budget, ...r.options.map((o) => Math.min(o.dv, r.budget * 3))) || 1;
+  const maxC = Math.max(1, ...r.options.map((o) => o.closing));
+  const X = (h: number) => 28 + (Math.log(h / 0.5) / Math.log(48)) * (W - 40);
+  const Y = (v: number, m: number) => H - 16 - (Math.min(v, m) / m) * (H - 26);
+  const dvPath = r.options.map((o, i) => `${i ? 'L' : 'M'}${X(o.hours).toFixed(1)},${Y(o.dv, maxDv).toFixed(1)}`).join('');
+  const cPath = r.options.map((o, i) => `${i ? 'L' : 'M'}${X(o.hours).toFixed(1)},${Y(o.closing, maxC).toFixed(1)}`).join('');
+  const chart = `<svg width="${W}" height="${H}" style="display:block;margin:6px 0"><line x1="28" x2="${W - 8}" y1="${Y(r.budget, maxDv)}" y2="${Y(r.budget, maxDv)}" stroke="#7ee08a" stroke-dasharray="3 3"/><text x="${W - 8}" y="${Y(r.budget, maxDv) - 3}" fill="#7ee08a" font-size="10" text-anchor="end">Δv budget ${fV(r.budget)}</text>
+    <path d="${dvPath}" fill="none" stroke="#7fe3ff" stroke-width="2"/><path d="${cPath}" fill="none" stroke="#ffb347" stroke-width="1.5" stroke-dasharray="4 2"/>
+    ${r.options.map((o) => `<text x="${X(o.hours)}" y="${H - 3}" fill="#8aa3ae" font-size="9" text-anchor="middle">${o.hours}h</text>`).join('')}
+    <text x="30" y="11" fill="#7fe3ff" font-size="10">Δv</text><text x="60" y="11" fill="#ffb347" font-size="10">passing speed (max ${fV(maxC)})</text></svg>`;
+  const fs = (x: number) => !isFinite(x) ? 'stays inside' : x < 120 ? `${x.toFixed(0)} s` : `${(x / 60).toFixed(0)} min`;
+  const rows = r.options.map((o, i) => `<tr class="${o.ok ? 'click' : ''}" ${o.ok ? `data-act="engCommit" data-arg="${i}"` : ''}><td>${o.hours} h</td><td class="${o.ok ? '' : 'bad'}">${fV(o.dv)}</td><td>${o.closing ? fV(o.closing) : '—'}</td><td>${fs(o.tInOwnLaser)}</td><td>${fs(o.tInTheirLaser)}</td><td>${o.coilHit}</td><td>${o.ok ? '<button>Commit</button>' : '<span class="sub">no</span>'}</td></tr>`).join('');
+  return `${chart}<p class="sub">Useful laser range: ours ${r.ownReach ? fD(r.ownReach) : 'none (no main laser)'}, theirs ${r.theirReach ? fD(r.theirReach) : 'none'}${r.theirAssumed ? ' (assumed: class unknown)' : ''}. Coilgun column: hit chance at 1,000 km against a target dodging on its kick stage (dodge cone ½·a·t²).</p>
+  <table><tr><th>Meet in</th><th>Δv</th><th>Passing</th><th>Them in our laser</th><th>Us in theirs</th><th>Coilgun</th><th></th></tr>${rows}</table>`;
 }
 
 function fleetHTML(): string {
@@ -475,26 +512,56 @@ function contHTML(): string {
   return `${det}<h3>Contacts (${list.length})</h3><p class="sub">Positions are light-delayed and noisy. Hostile needs evidence: a kick burn, weapons fire, a navy transponder or a telescope inspection.</p><table><tr><th>ID</th><th>Class</th><th>Ident</th><th>Q</th><th>Range</th><th>Error</th><th>Closest approach</th></tr>${rows}</table>`;
 }
 
-function salvoHTML(): string {
-  const s = selShip(), t = selTrack();
-  if (!s) return '<p class="sub">Select one of your ships, then a contact.</p>';
-  const cells = s.weapons.filter((w) => w.def.kind === 'missiles');
-  const ammo = cells.reduce((a, c) => a + c.ammo, 0);
-  if (!t) return `<p class="sub">${esc(s.name)} has ${ammo} missiles. Select a contact (Contacts tab or the map).</p>`;
-  const r = dist(s.p, t.p);
-  const M = cells[0] ? MISSILES[(cells[0].def as { missile: 'lance' | 'sparrow' }).missile] : null;
-  const tof = M ? r / (M.dv * 0.5) / 60 : 0;
-  const n = Number((document.getElementById('sv-n') as HTMLInputElement | null)?.value ?? Math.min(6, ammo));
-  const key = `${n}`;
-  const fc = leakForecast && leakForecast.key === key ? `<p>Forecast (validated salvo model, 3 point-defence looks, Ph 0.34): P(at least one leaker) <b>${pct(leakForecast.pAny)}%</b>, expected leakers ${leakForecast.mean.toFixed(1)}.</p>` : '';
-  const warn = t.ident !== 'H' ? `<p class="bad">ROE: T${t.id} is not identified Hostile (${identLabel(t.ident)}). Firing is a violation${t.ident === 'N' ? ' and it may be a neutral' : ''}.</p>` : '';
-  const qwarn = t.err > 2e4 ? `<p class="warn">Track error ±${fD(t.err)} exceeds what the missiles can divert: get a fire-control track (lidar or triangulation) first.</p>` : '';
-  return `<h3>Salvo — ${esc(s.name)} → T${t.id} ${esc(t.cls)}</h3>
-  <dl class="kv"><dt>Range</dt><dd>${fD(r)}</dd><dt>Missiles</dt><dd>${ammo} (${M ? esc(M.name) + `, Δv ${fV(M.dv)}` : 'none'})</dd><dt>Time of flight</dt><dd>≈ ${tof.toFixed(0)} min</dd></dl>
-  ${warn}${qwarn}
-  <div class="row">Missiles <input id="sv-n" type="number" min="1" max="${ammo}" value="${Math.min(n, ammo) || 1}" style="width:60px"><button data-act="leak">Forecast leak</button><button data-act="salvo" ${ammo ? '' : 'disabled'}>Launch</button></div>${fc}
-  <p class="sub">Each missile releases two decoys inside 2,500 km and sprints. Lasers kill fast at short range, so saturate: time salvos from several ships to arrive together.</p>`;
+function fireHTML(): string {
+  const s = selShip();
+  if (!s || !S) return '<p class="sub">Select one of your ships.</p>';
+  const T = S.tracks;
+  const opts = (cur: number | null | undefined, missilesToo: boolean) => `<option value="">— none —</option>` + Object.values(T)
+    .filter((tr) => tr.kind === 'ship' || (missilesToo && tr.kind === 'missile'))
+    .sort((a, b) => dist(a.p, s.p) - dist(b.p, s.p)).slice(0, 40)
+    .map((tr) => `<option value="${tr.id}" ${cur === tr.id ? 'selected' : ''}>T${tr.id} ${esc(tr.cls)} · ${identLabel(tr.ident)} · ${fD(dist(tr.p, s.p))}</option>`).join('');
+  const modes: [string, string][] = [['auto', 'Auto (doctrine)'], ['manual', 'Manual target'], ['pd-self', 'Point defence: self'], ['pd-area', 'Point defence: area 300 km'], ['hold', 'Hold fire']];
+  const rows = s.weapons.map((w, i) => {
+    const d = w.def;
+    if (d.kind === 'missiles') return `<tr><td>${esc(d.name)}</td><td colspan="2" class="sub">${w.ammo}/${d.cells} ${MISSILES[d.missile].name} — launched by salvo or strike below</td><td></td></tr>`;
+    const rng = d.kind === 'laser' ? `useful to ${fD(laserReach(d.beamW * NAVIES[S!.player].tech.laserBeam, d.lambda, d.aperture))}` : d.kind === 'coilgun' ? `${fV(d.muzzle)} · ${w.ammo} slugs` : `${fD(d.range)} · ${w.ammo} rounds`;
+    const allowed = modes.filter(([m]) => d.kind === 'coilgun' ? m === 'auto' || m === 'manual' || m === 'hold' : d.kind === 'flak' ? m !== 'auto' : true);
+    return `<tr><td>${esc(d.name)}<div class="sub">${rng}</div></td>
+      <td><select data-wm="${i}">${allowed.map(([m, n]) => `<option value="${m}" ${w.mode === m ? 'selected' : ''}>${n}</option>`).join('')}</select>
+      ${w.mode === 'manual' ? `<select data-wt="${i}">${opts(w.assigned, d.kind !== 'coilgun')}</select>` : ''}</td>
+      <td>${w.hp < 0.4 ? '<span class="bad">disabled</span>' : w.target != null ? `<span class="warn">T${w.target}</span>` : '<span class="sub">idle</span>'}</td></tr>`;
+  }).join('');
+  // strike planner (time on target across several ships)
+  const t = selTrack();
+  let strike = '<p class="sub">Select a target contact to plan a missile strike.</p>';
+  if (t) {
+    const shooters = S.ships.filter((x) => x.alive && x.weapons.some((w) => w.def.kind === 'missiles' && w.ammo > 0));
+    const ests = shooters.map((x) => ({ x, e: strikeEstimate(null as never, x, t), ammo: x.weapons.filter((w) => w.def.kind === 'missiles').reduce((a, w) => a + w.ammo, 0) }));
+    const earliest = S.t + Math.max(0, ...ests.filter((q) => strikeSel.has(q.x.id)).map((q) => q.e.tof));
+    const warn = t.ident !== 'H' ? `<p class="bad">ROE: T${t.id} is ${identLabel(t.ident)}, not Hostile: launching is a violation.</p>` : '';
+    const qwarn = t.err > 2e4 ? `<p class="warn">Track error ±${fD(t.err)} is more than the missiles can divert: get a fire-control track first.</p>` : '';
+    strike = `<h3>Strike on T${t.id} ${esc(t.cls)}</h3>${warn}${qwarn}
+    <table><tr><th></th><th>Ship</th><th>Missiles</th><th>Range</th><th>Flight</th></tr>${ests.map((q) => `<tr><td><input type="checkbox" data-sk="${q.x.id}" ${strikeSel.has(q.x.id) ? 'checked' : ''}></td><td>${esc(q.x.name)}</td><td>${q.ammo}</td><td>${fD(dist(q.x.p, t.p))}</td><td>${(q.e.tof / 60).toFixed(0)} min</td></tr>`).join('')}</table>
+    <div class="row">Per ship <input id="sk-n" type="number" min="1" value="${strikeN}" style="width:56px"> · arrive at <input id="sk-t" type="number" step="0.05" value="${(Math.max(earliest, strikeT ?? 0) / 3600).toFixed(2)}" style="width:80px"> h (earliest ${(earliest / 3600).toFixed(2)})</div>
+    <div class="row"><button data-act="strike" ${strikeSel.size ? '' : 'disabled'}>Schedule strike</button><button data-act="leak">Forecast leak</button></div>
+    ${leakForecast ? `<p>Forecast for ${leakForecast.key} missiles against 3 point-defence looks at Ph 0.34: P(at least one leaker) <b>${pct(leakForecast.pAny)}%</b>, expected leakers ${leakForecast.mean.toFixed(1)}.</p>` : ''}
+    <p class="sub">Missiles pace themselves to arrive together, release two decoys each inside 2,500 km and sprint. Lasers kill fast at short range: a strike that arrives in one wave saturates them.</p>`;
+  }
+  return `<h3>Fire control — ${esc(s.name)}</h3>
+  <div class="row">ROE <span class="seg">${(['hold', 'tight', 'free'] as const).map((r) => `<button data-act="roe" data-arg="${r}" class="${s.roe === r ? 'on' : ''}">${r}</button>`).join('')}</span>
+  <button data-act="decoyAuto" class="${s.autoDecoy ? 'on' : ''}" title="Drop decoys automatically when missiles are about to arrive">Auto decoys</button><button data-act="decoy" ${s.decoys ? '' : 'disabled'}>Drop decoy (${s.decoys})</button></div>
+  <table><tr><th>Weapon</th><th>Mode / target</th><th>Engaging</th></tr>${rows}</table>
+  ${strike}`;
 }
+/** Range at which a laser still beats the ablation threshold by a useful margin (2e7 W/m^2). */
+function laserReach(beam: number, lambda: number, D: number): number {
+  let lo = 1e3, hi = 1e8;
+  for (let i = 0; i < 60; i++) { const m = Math.sqrt(lo * hi); if (laserIntensity(beam, lambda, D, m) > 2e7) lo = m; else hi = m; }
+  return lo;
+}
+const strikeSel = new Set<number>();
+let strikeN = 6;
+let strikeT: number | null = null;
 
 function designHTML(): string {
   const d = customDesigns[designCls] ?? DESIGNS[designCls];
@@ -557,6 +624,13 @@ function editDesign(field: string, val: string): void {
 
 function objHTML(): string {
   if (!S) return '';
+  if (S.scenario === 'escort') {
+    const fr = S.ships.find(() => false);
+    void fr;
+    const sc = S.score.detail.slice(-10).reverse().map((d) => `<tr><td class="sub">${fT(d.t)}</td><td>${d.pts > 0 ? '+' : ''}${d.pts}</td><td>${esc(d.why)}</td></tr>`).join('');
+    return `<h3>First Watch (tutorial)</h3><p>${esc(S.brief)}</p><dl class="kv"><dt>Time left</dt><dd>${((S.endT - S.t) / 3600).toFixed(1)} h</dd><dt>Boarding</dt><dd>${S.flags.board ? `<span class="bad">${Math.round(S.flags.board / 60)} of 15 min</span>` : 'none'}</dd></dl>
+    ${interrupts.length ? `<h3>Interrupts</h3><table>${interrupts.slice(0, 8).map((x) => `<tr><td class="sub">${fT(x.t)}</td><td>${esc(x.why)}</td></tr>`).join('')}</table>` : ''}<h3>Scoring</h3><table>${sc}</table>`;
+  }
   const depot = S.structs.find((x) => x.kind === 'depot')!;
   const own = S.ships.filter((s) => s.alive);
   const near = own.filter((s) => dist(s.p, depot.p) < 5e6).length;
@@ -576,6 +650,7 @@ function objHTML(): string {
   return `<h3>Lagrange Watch</h3><p>${esc(S.brief)}</p>
   <dl class="kv"><dt>Depot</dt><dd>${depot.hp.toFixed(0)}% · your armed ships within 5,000 km: ${near} · hostile: ${hostNear}</dd><dt>Control</dt><dd>${NAVIES.B.short} ${S.control.B} h · ${NAVIES.R.short} ${S.control.R} h</dd>
   <dt>Time left</dt><dd>${((S.endT - S.t) / 3600).toFixed(1)} h</dd><dt>Score</dt><dd>${S.score.B} : ${S.score.R}</dd></dl>
+  ${interrupts.length ? `<h3>Interrupts</h3><table>${interrupts.slice(0, 8).map((x) => `<tr><td class="sub">${fT(x.t)}</td><td>${esc(x.why)}</td></tr>`).join('')}</table>` : ''}
   <h3>Timeline (predicted)</h3><table>${tl}</table><h3>Recent scoring</h3><table>${sc}</table>`;
 }
 
@@ -595,7 +670,7 @@ function act(a: string, arg?: string): void {
     case 'selTrack': sel = { kind: 'track', id: Number(arg) }; renderPane(true); return;
     case 'speed': host.send({ type: 'speed', x: Number(arg) }); return;
   }
-  if (S.over && !['newGame', 'save', 'load', 'exportReplay', 'replay', 'dzReset'].includes(a)) return;
+  if (S.over && !['startTutorial', 'startLagrange', 'tutHide', 'newGame', 'save', 'load', 'exportReplay', 'replay', 'dzReset'].includes(a)) return;
   switch (a) {
     case 'doctrine': if (s) send({ c: 'order', ship: s.id, order: { type: 'doctrine' } }); break;
     case 'coast': if (s) send({ c: 'order', ship: s.id, order: { type: 'coast' } }); break;
@@ -608,8 +683,17 @@ function act(a: string, arg?: string): void {
     case 'fireAt': if (s) { const lastSel = lastTrackSel; send({ c: 'fire', ship: s.id, weapon: Number(arg), target: lastSel }); toast(lastSel != null ? `Weapon assigned to T${lastSel}` : 'Weapon back to automatic'); } break;
     case 'tele': if (lastShipSel != null && t) send({ c: 'tele', ship: lastShipSel, track: t.id }); break;
     case 'intercept': if (lastShipSel != null && t) { send({ c: 'order', ship: lastShipSel, order: { type: 'hold', ref: { kind: 'track', id: t.id }, drive: 'kick' } }); toast('Intercepting on the kick stage'); } break;
-    case 'salvo': if (lastShipSel != null && lastTrackSel != null) { const n = Number((document.getElementById('sv-n') as HTMLInputElement).value); send({ c: 'salvo', ship: lastShipSel, target: lastTrackSel, count: n }); } break;
-    case 'leak': { const n = Number((document.getElementById('sv-n') as HTMLInputElement).value); host.send({ type: 'leak', n, ph: 0.34, volleys: 3, id: n }); break; }
+    case 'strike': {
+      if (lastTrackSel == null || !strikeSel.size) break;
+      strikeN = Number(($('#sk-n') as HTMLInputElement).value) || 1;
+      const tot = Number(($('#sk-t') as HTMLInputElement).value) * 3600;
+      strikeT = tot;
+      const ships = [...strikeSel];
+      send({ c: 'strike', ship: ships[0], ships, target: lastTrackSel, perShip: strikeN, tot });
+      toast(`Strike scheduled: ${ships.length} ships × ${strikeN}, arriving ${fT(tot)}`); break;
+    }
+    case 'leak': { const n = (Number(($('#sk-n') as HTMLInputElement | null)?.value) || 6) * Math.max(1, strikeSel.size); host.send({ type: 'leak', n, ph: 0.34, volleys: 3, id: n }); break; }
+    case 'decoyAuto': if (s) send({ c: 'decoyAuto', ship: s.id, on: !s.autoDecoy }); break;
     case 'plan': {
       if (!s) break;
       const v = ($('#pl-dest') as HTMLSelectElement).value;
@@ -621,6 +705,8 @@ function act(a: string, arg?: string): void {
     }
     case 'planExec': if (s && planResult) { send({ c: 'order', ship: s.id, order: planResult.order }); toast('Transfer ordered'); planPath = []; planResult = null; renderPane(true); } break;
     case 'planClear': planPath = []; planResult = null; renderPane(true); break;
+    case 'engage': if (s && lastTrackSel != null) { engReq++; engReport = null; host.send({ type: 'engage', ship: s.id, track: lastTrackSel, mode: ($('#en-mode') as HTMLSelectElement).value as 'pass' | 'standoff', standoff: Number(($('#en-so') as HTMLInputElement).value) * 1e3, drive: ($('#en-drive') as HTMLSelectElement).value as DriveSel, id: engReq }); toast('Computing intercept options…'); } break;
+    case 'engCommit': if (s && engReport) { const o = engReport.options[Number(arg)]; send({ c: 'order', ship: s.id, order: o.order }); toast(`Intercept ordered: meet in ${o.hours} h, ${fV(o.dv)}`); engReport = null; renderPane(true); } break;
     case 'nodeAdd': if (s) { node = { ship: s.id, dtH: Number(($('#nd-h') as HTMLInputElement).value) || 1, pro: Number(($('#nd-p') as HTMLInputElement).value) || 0, nor: Number(($('#nd-n') as HTMLInputElement).value) || 0, drive: ($('#nd-d') as HTMLSelectElement).value as DriveSel }; renderPane(true); } break;
     case 'nodeClear': node = null; renderPane(true); break;
     case 'nodeExec': {
@@ -652,6 +738,11 @@ function act(a: string, arg?: string): void {
       break;
     }
     case 'dzReset': delete customDesigns[designCls]; renderPane(true); break;
+    case 'tutHide': tutHidden = true; renderPane(true); break;
+    case 'tutNext': tutStep = Math.min(STEPS.length - 1, tutStep + 1); renderPane(true); break;
+    case 'tutPrev': tutStep = Math.max(0, tutStep - 1); renderPane(true); break;
+    case 'startTutorial': startScenario('escort'); break;
+    case 'startLagrange': startScenario('lagrange'); break;
     case 'newGame': newGame(); break;
     case 'save': host.send({ type: 'save' }); break;
     case 'exportReplay': host.send({ type: 'exportReplay' }); break;
@@ -672,6 +763,36 @@ function toast(msg: string, bad = false): void {
   const el = $('#toast');
   el.textContent = msg; el.style.display = 'block'; el.style.borderColor = bad ? 'var(--h)' : 'var(--u)';
   toastT = performance.now() + 3500;
+}
+
+// ------------------------------------------------------------ tutorial guide
+interface Step { title: string; body: string; done: () => boolean }
+let tutStep = 0;
+let tutHidden = false;
+const tutTrack = (): Track | undefined => S ? Object.values(S.tracks).find((t) => t.kind === 'ship' && t.ident !== 'N' && t.ident !== 'D') : undefined;
+const escortShip = (): Ship | undefined => S?.ships.find((x) => x.id === S!.flags.escortShip);
+const STEPS: Step[] = [
+  { title: 'Your ship', body: 'You command the frigate <b>Halyard</b> (blue arrow). Click it on the map, or press Tab. The <b>Ship</b> tab shows its two drives: a fusion drive that pushes at a few thousandths of a g for days, and a kick stage that gives almost 2 g for under a kilometre per second of Δv.', done: () => lastShipSel === S?.flags.escortShip },
+  { title: 'Turns', body: 'Time here is turn-based, as in Aurora: the <b>+30 s … +1 day</b> buttons run the clock until the time is up or something happens. Press <b>+5 min</b> (Enter repeats the last turn). The tanker <b>Marigold</b> is the green diamond near you: a neutral.', done: () => (S?.t ?? 0) >= 300 },
+  { title: 'An unknown contact', body: 'Open <b>Contacts</b> (key N). Besides Marigold there is a contact with no transponder, off the lane toward the Moon. Select it. Its position is an <b>error ellipse</b>: a passive sensor measures angles, not range, so one sensor alone leaves it long along the line of sight.', done: () => { const t = tutTrack(); return !!t && lastTrackSel === t.id; } },
+  { title: 'Classify it', body: 'With Halyard and the contact selected, press <b>Cue telescope</b> in Contacts. The narrow telescope is far more sensitive along a known bearing; after about two minutes of dwell it reveals the class. Advance in short turns (+30 s).', done: () => { const t = tutTrack(); return !!t && (t.teleDwell >= 120 || t.ident === 'H'); } },
+  { title: 'Wait for its move', body: 'Under strict rules of engagement you may not fire on it yet: it is not identified <b>Hostile</b>. Advance <b>+1 h</b>. The clock stops by itself when something changes — watch the toast at the top. A burn on a military kick stage or a racing drive is evidence; a weapon launch certainly is.', done: () => { const t = tutTrack(); return !!t && t.ident === 'H' || (S?.t ?? 0) > 2 * 3600; } },
+  { title: 'Plan the intercept', body: 'It is chasing Marigold. Open <b>Plan</b> (P): the <b>engagement planner</b> lists intercept options against the selected contact for the next day — Δv against your budget, the passing speed, and how long each side spends inside the other\'s useful laser range (the closing speed decides it). Compute options; commit one if you like, or press <b>Doctrine</b> in the Ship tab and Halyard will place itself between Marigold and the threat.', done: () => !!engReport || (escortShip()?.order.type ?? 'doctrine') !== 'doctrine' || (S?.t ?? 0) > 4.5 * 3600 },
+  { title: 'Fire control', body: 'Open <b>Fire</b> (M). Set the PD laser to <b>Point defence: area 300 km</b> so it also shoots missiles aimed at Marigold. Set the coilgun to <b>Manual</b> and pick the contact: a spinal gun fires only when the ship points at the target, and at 1,000 km a target dodging on its kick stage moves farther than the ship is long during the slug\'s flight (the dodge cone).', done: () => !!escortShip()?.weapons.some((w) => w.mode === 'pd-area') },
+  { title: 'Strike', body: 'In <b>Fire</b>, with the contact selected: tick Halyard under <b>Strike</b>, choose 3 missiles and press <b>Schedule strike</b>. The missiles pace themselves to arrive at the time you set; each releases two decoys and sprints when it gets close. Forecast the leak to see how saturation works against point defence.', done: () => (S?.stats['launch:B:lance'] ?? 0) > 0 || (S?.sched ?? 0) > 0 || (S?.t ?? 0) > 6 * 3600 },
+  { title: 'Bring her home', body: 'Keep Halyard within <b>1,000 km</b> of Marigold: an armed escort that close makes boarding impossible. She brakes harder than your fusion drive can, so use the kick stage (Plan → Hold, or Doctrine) to stay with her. The mass driver on the Moon may send drones after her: keep point defence in area mode. Advance until Marigold docks at the depot.', done: () => !!S?.over },
+];
+function tutHTML(): string {
+  if (!S || S.scenario !== 'escort' || tutHidden) return '';
+  while (tutStep < STEPS.length - 1 && STEPS[tutStep].done()) tutStep++;
+  const st = STEPS[tutStep];
+  const fr = S.flags.marigold ? S.tracks[String(S.flags.marigold)] : undefined;
+  const h = escortShip();
+  const gap = fr && h ? dist(fr.p, h.p) : 0;
+  return `<div class="th"><b>Tutorial ${tutStep + 1}/${STEPS.length}: ${st.title}</b><button data-act="tutHide" title="Hide the tutorial">✕</button></div>
+  <p>${st.body}</p>
+  <div class="row"><button data-act="tutPrev" ${tutStep ? '' : 'disabled'}>◀</button><button data-act="tutNext">Skip ▶</button>
+  ${h && fr ? `<span class="sub">Halyard–Marigold ${fD(gap)}${gap < 1e6 ? ' <span class="good">(guarding)</span>' : ' <span class="bad">(too far to guard)</span>'}${S.flags.board ? ` · <span class="bad">boarding ${Math.round(S.flags.board / 60)} of 15 min</span>` : ''}</span>` : ''}</div>`;
 }
 
 // ------------------------------------------------------------ files
@@ -712,38 +833,50 @@ function dbHTML(): string {
 }
 function gameHTML(): string {
   const seed = S?.seed ?? 1;
-  return `<h3>New game</h3><div class="row">Seed <input id="g-seed" type="number" value="${seed}" style="width:90px"><button data-act="rndSeed">🎲</button></div>
+  return `<h3>New game</h3><div class="row">Scenario <select id="g-scen"><option value="lagrange">Lagrange Watch (48 h)</option><option value="escort" ${S?.scenario === 'escort' ? 'selected' : ''}>Tutorial: First Watch (escort, 10 h)</option></select></div><div class="row">Seed <input id="g-seed" type="number" value="${seed}" style="width:90px"><button data-act="rndSeed">🎲</button></div>
   <div class="row">Play as <select id="g-side"><option value="B">${NAVIES.B.short} (defend)</option><option value="R">${NAVIES.R.short} (attack)</option></select></div>
   <div class="row">Meridian plan <select id="g-coa"><option value="">Hidden (random)</option>${Object.entries(COAS).map(([k, v]) => `<option value="${k}">${esc(v.name)}</option>`).join('')}</select></div>
   <p class="sub">Custom designs from the Design tab: ${Object.keys(customDesigns).length ? esc(Object.keys(customDesigns).join(', ')) : 'none'}.</p>
   <div class="row"><button class="big" data-act="newGame">Start</button></div>
+  <h3>Interrupts (turn-based time)</h3><p class="sub">The +30 s … +1 day buttons run until the time is up or one of these happens.</p>
+  <div class="row">${(['contact', 'launch', 'hit', 'arrival', 'event'] as const).map((k) => `<label><input type="checkbox" data-irq="${k}" ${S?.irq?.[k] !== false ? 'checked' : ''}> ${({ contact: 'new contact', launch: 'missile launch', hit: 'own ship hit', arrival: 'arrival or burn done', event: 'kills, ROE and events' })[k]}</label>`).join(' ')}</div>
   <h3>Save, load, replay</h3><div class="row"><button data-act="save">Save game</button><button data-act="load">Load game…</button></div>
   <div class="row"><button data-act="exportReplay" title="Seed plus your orders: replays exactly">Export replay</button><button data-act="replay">Watch replay…</button></div>
   <p class="sub">Engine: ${host.mode === 'worker' ? 'Web Worker' : 'main thread'} · deterministic maths, so a seed plus orders always replays the same battle.</p>`;
 }
+function startScenario(sc: 'escort' | 'lagrange'): void {
+  trails.clear(); sel = null; debriefShown = false; planPath = []; planResult = null; S = null; tutStep = 0; tutHidden = false; interrupts.length = 0; lastShipSel = null; lastTrackSel = null; engReport = null; node = null;
+  host.send({ type: 'new', seed: Math.floor(Math.random() * 1e6), player: 'B', scenario: sc, designs: customDesigns });
+  $('#ov').classList.remove('show');
+  setTimeout(showBrief, 200);
+}
 function newGame(): void {
+  const scen = ((document.getElementById('g-scen') as HTMLSelectElement | null)?.value ?? 'lagrange') as 'escort' | 'lagrange';
+  tutStep = 0; tutHidden = false; interrupts.length = 0; lastShipSel = null; lastTrackSel = null; engReport = null; node = null;
   const seed = Number((document.getElementById('g-seed') as HTMLInputElement | null)?.value ?? Math.floor(Math.random() * 1e6));
   const player = ((document.getElementById('g-side') as HTMLSelectElement | null)?.value ?? 'B') as 'B' | 'R';
   const coa = ((document.getElementById('g-coa') as HTMLSelectElement | null)?.value || undefined) as CoaId | undefined;
   trails.clear(); sel = null; debriefShown = false; planPath = []; planResult = null; S = null;
-  host.send({ type: 'new', seed, player, coa, designs: customDesigns });
+  host.send({ type: 'new', seed, player, coa, designs: customDesigns, scenario: scen });
   document.querySelectorAll('.win').forEach((w) => w.classList.remove('open'));
   setTimeout(showBrief, 200);
 }
 function showBrief(): void {
   if (!S) { setTimeout(showBrief, 100); return; }
   const ov = $('#ov');
-  ov.innerHTML = `<div class="card"><h1>Lagrange Watch</h1><p class="sub">SpaceOps v0.2 · cislunar space, the 2250s · seed ${S.seed}</p>
+  const tut = S.scenario === 'escort';
+  ov.innerHTML = `<div class="card"><h1>${tut ? 'First Watch' : 'Lagrange Watch'}</h1><p class="sub">SpaceOps v0.3 · ${tut ? 'tutorial · ' : ''}cislunar space, the 2250s · seed ${S.seed}</p>
   <p>${esc(S.brief)}</p>
   <h2>How it works</h2><ul>
-  <li>Your ships fly their <b>doctrine</b> until you give an order: plan the battle, then take over at the decisive moment.</li>
+  <li>Time is <b>turn-based</b>: +30 s … +1 day run until the time is up or something happens (a new contact, a launch, a hit, an arrival). Continuous speeds are there too.</li>
+  <li>Your ships fly their <b>doctrine</b> until you give an order. Plan intercepts in the <b>Plan</b> tab (engagement planner, maneuver nodes) and run your weapons by hand in the <b>Fire</b> tab.</li>
   <li><b>Fusion drives</b> push at milli-g: moves take many hours and their plumes are seen across cislunar space. <b>Kick stages</b> give about a g for a few hundred m/s: spend them on dodges and intercepts.</li>
   <li>The map is in the <b>rotating frame</b> (Earth–Moon line fixed), so L-points stand still. Contacts are light-delayed and uncertain; the Moon hides what is behind it.</li>
   <li>Hold the depot within 5,000 km. Strict ROE: only contacts identified Hostile may be engaged.</li></ul>
   <p class="sub">Keys: Space pause · 1–6 speed · B side bar · Tab cycle ships · wheel zoom · drag pan · Shift-drag ruler · R rotating/inertial frame.</p>
-  <div class="row"><button class="big on" id="go">Begin (paused)</button></div></div>`;
+  <div class="row"><button class="big on" id="go">${tut ? 'Begin the tutorial' : 'Begin (paused)'}</button>${tut ? '<button data-act="startLagrange">Skip to Lagrange Watch</button>' : '<button data-act="startTutorial">Play the tutorial first</button>'}</div></div>`;
   ov.classList.add('show');
-  $('#go').onclick = () => { ov.classList.remove('show'); setTab('obj'); };
+  $('#go').onclick = () => { ov.classList.remove('show'); setTab(tut ? 'ship' : 'obj'); };
 }
 function showDebrief(): void {
   if (!S || !S.truth) return;
@@ -757,7 +890,7 @@ function showDebrief(): void {
   const k = (x: string) => Math.round(st[x] ?? 0);
   const ov = $('#ov');
   ov.innerHTML = `<div class="card"><h1>After-action review</h1><p><b>${esc(S.result)}</b></p>
-  <p>The Meridian plan was: <b>${esc(COAS[S.coa as CoaId]?.name ?? S.coa)}</b>. ${P === 'B' ? `Your intelligence said: ${esc(COAS[S.intel as CoaId].name)}${S.intel === S.coa ? ' (correct)' : ' (wrong)'}.` : ''}</p>
+  ${S.scenario === 'escort' ? '<p>First Watch: you escorted Marigold against a boarding cutter. Try Lagrange Watch next (Game → New game).</p>' : ''}<p ${S.scenario === 'escort' ? 'hidden' : ''}>The Meridian plan was: <b>${esc(COAS[S.coa as CoaId]?.name ?? S.coa)}</b>. ${P === 'B' ? `Your intelligence said: ${esc(COAS[S.intel as CoaId]?.name ?? '')}${S.intel === S.coa ? ' (correct)' : ' (wrong)'}.` : ''}</p>
   <h2>Truth vs picture</h2><table><tr><th>Enemy ship</th><th>Class</th><th>Fate</th><th>What you believed at the end</th></tr>${rows}</table>
   <h2>Exchange</h2><p>Missiles launched: ${NAVIES.B.short} ${k('launch:B:lance') + k('launch:B:sparrow')}, ${NAVIES.R.short} ${k('launch:R:lance') + k('launch:R:sparrow')}. Missiles and decoys killed by point defence: ${NAVIES.B.short} ${k('pdLaser:B') + k('flak:B')}, ${NAVIES.R.short} ${k('pdLaser:R') + k('flak:R')}. Hits: ${NAVIES.B.short} ${k('htk:B') + k('frag:B') + k('slugHit:B')}, ${NAVIES.R.short} ${k('htk:R') + k('frag:R') + k('slugHit:R')}.</p>
   <h2>Scoring</h2><table>${S.score.detail.filter((d) => Math.abs(d.pts) > 10).map((d) => `<tr><td class="sub">${fT(d.t)}</td><td style="color:${NAVIES[d.side].color}">${d.pts > 0 ? '+' : ''}${d.pts}</td><td>${esc(d.why)}</td></tr>`).join('')}</table>
@@ -817,7 +950,7 @@ function setupInput(): void {
       const p = pick(e.offsetX, e.offsetY);
       sel = p;
       if (p?.kind === 'ship') { lastShipSel = p.id; planPath = []; planResult = null; if (tab !== 'plan' && tab !== 'wpn') setTab('ship'); }
-      if (p?.kind === 'track') { lastTrackSel = p.id; if (tab !== 'wpn') setTab('cont'); }
+      if (p?.kind === 'track') { lastTrackSel = p.id; engReport = null; if (tab !== 'wpn' && tab !== 'plan') setTab('cont'); }
       if (!p) ruler = null;
       renderPane(true);
     }
@@ -834,13 +967,14 @@ function setupInput(): void {
     view.cx += b[0] - a[0]; view.cy += b[1] - a[1];
   }, { passive: false });
   document.addEventListener('click', (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act],[data-win],[data-tab],[data-s],[data-l]');
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act],[data-win],[data-tab],[data-s],[data-l],[data-adv]');
     if (!el) return;
     if (el.dataset.act === 'rndSeed') { (document.getElementById('g-seed') as HTMLInputElement).value = String(Math.floor(Math.random() * 1e6)); return; }
     if (el.dataset.act) { if (el.dataset.act === 'selShip') lastShipSel = Number(el.dataset.arg); if (el.dataset.act === 'selTrack') lastTrackSel = Number(el.dataset.arg); act(el.dataset.act, el.dataset.arg); }
     else if (el.dataset.win) { $('#ov').classList.remove('show'); winOpen(el.dataset.win); }
     else if (el.dataset.tab) setTab(el.dataset.tab);
     else if (el.dataset.s !== undefined) host.send({ type: 'speed', x: Number(el.dataset.s) });
+    else if (el.dataset.adv) { lastAdvance = Number(el.dataset.adv); host.send({ type: 'advance', seconds: lastAdvance }); }
     else if (el.dataset.l) { const k = el.dataset.l as keyof typeof view; (view as Record<string, unknown>)[k] = !view[k]; el.classList.toggle('on', !!view[k]); }
   });
   document.addEventListener('input', (e) => {
@@ -854,14 +988,19 @@ function setupInput(): void {
   });
   document.addEventListener('change', (e) => {
     const el = e.target as HTMLInputElement;
-    if (el.id === 'dz-cls') { designCls = el.value; renderPane(true); }
+    if (el.dataset.wm && lastShipSel != null) { send({ c: 'mode', ship: lastShipSel, weapon: Number(el.dataset.wm), mode: el.value as Ship['weapons'][number]['mode'] }); setTimeout(() => renderPane(true), 120); return; }
+    if (el.dataset.wt && lastShipSel != null) { send({ c: 'fire', ship: lastShipSel, weapon: Number(el.dataset.wt), target: el.value ? Number(el.value) : null }); return; }
+    if (el.dataset.sk) { const id = Number(el.dataset.sk); if (el.checked) strikeSel.add(id); else strikeSel.delete(id); renderPane(true); return; }
+    if (el.id === 'sk-n') { strikeN = Number(el.value) || 1; return; }
+    if (el.dataset.irq && S) { const irq = { ...S.irq, [el.dataset.irq]: el.checked }; host.send({ type: 'irq', settings: irq }); }
+    else if (el.id === 'dz-cls') { designCls = el.value; renderPane(true); }
     else if (el.dataset.dz) editDesign(el.dataset.dz, el.value);
-    else if (el.id === 'sv-n') { leakForecast = null; }
   });
   document.addEventListener('keydown', (e) => {
     if (/INPUT|SELECT|TEXTAREA/.test((e.target as HTMLElement).tagName)) return;
     const sp = [0, 10, 60, 300, 1000, 3000];
-    if (e.key === ' ') { e.preventDefault(); host.send({ type: 'speed', x: S && S.speed > 0 ? 0 : 60 }); }
+    if (e.key === ' ') { e.preventDefault(); host.send({ type: 'speed', x: S && (S.speed > 0 || S.advanceTo != null) ? 0 : 60 }); }
+    else if (e.key === 'Enter') { e.preventDefault(); host.send({ type: 'advance', seconds: lastAdvance }); }
     else if (e.key >= '1' && e.key <= '6') host.send({ type: 'speed', x: sp[Number(e.key) - 1] });
     else if (e.key === 'b' || e.key === 'B') document.body.classList.toggle('noside');
     else if (e.key === 'r' || e.key === 'R') { view.rot = !view.rot; trails.clear(); }
@@ -930,8 +1069,8 @@ export function boot(): void {
     const cl = (window as unknown as { claude?: { use: (cap: string) => Promise<typeof downloads> } }).claude;
     if (cl?.use) cl.use('downloads').then((d) => { downloads = d; }).catch(() => {});
   } catch { /* not in an artifact */ }
-  host.send({ type: 'new', seed: Math.floor(Math.random() * 1e6), player: 'B' });
-  setTab('obj');
+  host.send({ type: 'new', seed: Math.floor(Math.random() * 1e6), player: 'B', scenario: 'escort' });
+  setTab('ship');
   setTimeout(showBrief, 150);
   requestAnimationFrame(loop);
   (window as unknown as { __spaceops: unknown }).__spaceops = { get S() { return S; }, act, setTab, host: () => host, view };

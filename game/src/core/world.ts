@@ -10,7 +10,7 @@ export const SUBS: SubName[] = ['drive', 'kick', 'reactor', 'radiators', 'sensor
 export type RefPoint =
   | { kind: 'lpoint'; point: 'L1' | 'L2' | 'L3' | 'L4' | 'L5'; offset?: V3 }
   | { kind: 'ent'; id: number; offset?: V3 }
-  | { kind: 'track'; id: number };
+  | { kind: 'track'; id: number; offset?: V3 };
 
 export type DriveSel = 'transit' | 'kick';
 
@@ -18,15 +18,18 @@ export type Order =
   | { type: 'doctrine' }                                   // AI autopilot for this ship's role
   | { type: 'coast' }
   | { type: 'hold'; ref: RefPoint; drive: DriveSel }        // station-keep
-  | { type: 'transfer'; ref: RefPoint; arrive: number; drive: DriveSel; replan: number; vReq?: V3; via?: V3; viaT?: number; pass?: number } // Lambert-guided transfer
+  | { type: 'transfer'; ref: RefPoint; arrive: number; drive: DriveSel; replan: number; vReq?: V3; via?: V3; viaT?: number; pass?: number; through?: boolean } // Lambert-guided transfer
   | { type: 'burn'; dir: V3; dv: number; drive: DriveSel }  // fixed-direction burn, now
   | { type: 'node'; t: number; dir: V3; dv: number; drive: DriveSel } // maneuver node: coast, turn, then burn at t
   | { type: 'evade' };
 
+export type WeaponMode = 'auto' | 'manual' | 'pd-self' | 'pd-area' | 'hold';
 export interface WeaponState {
   def: WeaponDef;
+  mode: WeaponMode;      // auto: doctrine; manual: only the assigned target; PD modes: missiles only
   cool: number;          // seconds until ready
-  target: number | null; // truth id it is engaging
+  target: number | null; // truth id it is engaging now
+  assigned?: number | null; // target the player assigned (manual mode)
   ammo: number;          // slugs, flak rounds or missiles left
   dwell: number;         // laser: seconds on current target
   hp: number;            // 0..1
@@ -67,6 +70,7 @@ export interface Ship {
   auto: Order;                  // what the doctrine autopilot is flying (used while order is 'doctrine')
   phase: string;                // doctrine phase, shown to the player
   nextSalvo: number; nextDecoy: number;
+  autoDecoy: boolean;           // drop decoys automatically when missiles are close
   avoidUntil?: number; avoidDir?: V3; avoidCheck?: number; // terrain avoidance
 }
 
@@ -112,6 +116,7 @@ export interface Score { B: number; R: number; detail: { t: number; side: 'B' | 
 
 export interface World {
   version: string;
+  scenario: 'lagrange' | 'escort';
   seed: number; t: number; dt: number; rng: [number, number, number, number];
   nextId: number;
   ships: Ship[]; missiles: Missile[]; slugs: Slug[]; decoys: Decoy[]; structs: Structure[];
@@ -128,7 +133,7 @@ export interface World {
   orders: { t: number; side: 'B' | 'R'; ship: number; cmd: Command }[]; // replay log
   lastSensor: number;
   flags: Record<string, number>;
-  sched: { t: number; ship: number; target: number; count: number; tot?: number }[]; // planned launches (time on target)
+  sched: { t: number; side: 'B' | 'R'; ship: number; target: number; count: number; tot?: number }[]; // planned launches (time on target)
   stats: Record<string, number>; // counters for the after-action review and balance runs
 }
 
@@ -140,4 +145,7 @@ export type Command =
   | { c: 'salvo'; ship: number; target: number; count: number; tot?: number }
   | { c: 'fire'; ship: number; weapon: number; target: number | null }
   | { c: 'decoy'; ship: number }
-  | { c: 'tele'; ship: number; track: number | null };
+  | { c: 'tele'; ship: number; track: number | null }
+  | { c: 'mode'; ship: number; weapon: number; mode: WeaponMode }
+  | { c: 'decoyAuto'; ship: number; on: boolean }
+  | { c: 'strike'; ship: number; ships: number[]; target: number; perShip: number; tot: number };

@@ -9,12 +9,14 @@ import { sensorsTick, SENSOR_DT, shipSignature } from './sensors';
 import { Hooks, launchMissile, missilesTick, slugsTick, weaponsTick, inboundMissiles } from './combat';
 import { actuate, orderControl, Control, avoidBodies } from './pilot';
 import { add, dist, norm, scale, V3 } from './vec';
-import { Command, Ship, Structure, SubName, World, Order } from './world';
+import { Command, Ship, Structure, SubName, World, Order, WeaponState } from './world';
+import { MISSILES } from './components';
 import { doctrine } from './ai';
 import { gravity } from './bodies';
 import { eventsTick } from './events';
+import { escortObjectives } from './escortRules';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 export const DEPOT_RADIUS = 5e6; // m: armed presence within this range controls the depot
 
 export function makeShip(w: World, design: Design, side: Side, name: string, p: V3, v: V3, role: string, heading = 0): Ship {
@@ -33,8 +35,8 @@ export function makeShip(w: World, design: Design, side: Side, name: string, p: 
     mass: der.wetKg, fusionProp: design.fusion ? design.fusion.propKg : 0, kickProp: design.kick.propKg,
     heat: 0, radiators: true, lidar: false, transponder: design.transponder ? `${design.transponder}` : '', spoofing: false,
     armour, karmour, sub, structure: 10 + der.dryKg / 2e4, structureMax: 10 + der.dryKg / 2e4, radArea: design.radiatorM2,
-    weapons: design.weapons.map((d) => ({ def: d, cool: 0, target: null, ammo: d.kind === 'missiles' ? d.cells : d.kind === 'laser' ? 0 : d.ammo, dwell: 0, hp: 1 })),
-    decoys: design.decoys, order: { type: 'doctrine' }, auto: { type: 'coast' }, phase: '', nextSalvo: 0, nextDecoy: 0, roe: 'tight', role, thrusting: '', accel: [0, 0, 0], tele: null, lastFire: 0, crewLoss: 0,
+    weapons: design.weapons.map((d) => ({ def: d, mode: (d.kind === 'flak' || (d.kind === 'laser' && d.role === 'pd') ? 'pd-self' : 'auto') as WeaponState['mode'], cool: 0, target: null, ammo: d.kind === 'missiles' ? d.cells : d.kind === 'laser' ? 0 : d.ammo, dwell: 0, hp: 1 })),
+    decoys: design.decoys, order: { type: 'doctrine' }, auto: { type: 'coast' }, phase: '', nextSalvo: 0, nextDecoy: 0, autoDecoy: true, roe: 'tight', role, thrusting: '', accel: [0, 0, 0], tele: null, lastFire: 0, crewLoss: 0,
   };
   if (design.transponder && side !== 'N') s.transponder = `${design.transponder.split(' ')[0]} ${name}`;
   w.ships.push(s);
@@ -133,6 +135,12 @@ export function step(w: World, maxDt = Infinity): number {
     }
   }
   w.t += dt;
+  // scheduled launches (time-on-target strikes), both sides
+  if (w.sched.some((x) => x.t <= w.t)) {
+    const due = w.sched.filter((x) => x.t <= w.t);
+    w.sched = w.sched.filter((x) => x.t > w.t);
+    for (const k of due) command(w, k.side, { c: 'salvo', ship: k.ship, target: k.target, count: k.count, tot: k.tot }, false);
+  }
   // sensors on a fixed cadence
   if (Math.floor(w.t / SENSOR_DT) !== Math.floor((w.t - dt) / SENSOR_DT)) { sensorsTick(w, rng); cueTelescopes(w); }
   // weapons
@@ -198,6 +206,17 @@ function cueTelescopes(w: World): void {
 }
 
 function objectives(w: World): void {
+  if (w.scenario === 'escort') {
+    escortObjectives(w, (side, pts, why) => addScore(w, side, pts, why), (msg) => {
+      if (w.over) return;
+      const fr = w.ships.find((s) => s.id === w.flags.marigold)!;
+      const won = fr.alive && fr.side === 'N' && msg.includes('docked');
+      w.over = true;
+      w.result = `${won ? 'Tutorial complete' : 'Tutorial failed'} (${w.score.B} : ${w.score.R}). ${msg}`;
+      w.log.push({ t: w.t, side: 'all', msg: `Scenario over: ${w.result}`, kind: 'event' });
+    });
+    return;
+  }
   const depot = w.structs.find((x) => x.kind === 'depot')!;
   const hour = Math.floor(w.t / 3600);
   if (hour !== Math.floor((w.t - w.dt) / 3600)) {
@@ -251,7 +270,7 @@ export function command(w: World, side: 'B' | 'R', cmd: Command, logIt = true): 
       if (n) w.log.push({ t: w.t, side, msg: `${s.name} launched ${n} missile${n > 1 ? 's' : ''} at track ${cmd.target}`, kind: 'info' });
       return n ? 'ok' : 'No missiles launched (no ammunition, no track, or blocked line)';
     }
-    case 'fire': { const ws = s.weapons[cmd.weapon]; if (ws) { ws.target = cmd.target; ws.dwell = 0; } return 'ok'; }
+    case 'fire': { const ws = s.weapons[cmd.weapon]; if (!ws) return 'No such weapon'; ws.assigned = cmd.target; ws.mode = cmd.target != null ? 'manual' : (ws.def.kind === 'flak' || (ws.def.kind === 'laser' && ws.def.role === 'pd') ? 'pd-self' : 'auto'); return 'ok'; }
     case 'decoy': {
       if (s.decoys <= 0) return 'No decoys left';
       s.decoys--;
@@ -260,7 +279,45 @@ export function command(w: World, side: 'B' | 'R', cmd: Command, logIt = true): 
       return 'ok';
     }
     case 'tele': s.tele = cmd.track; return 'ok';
+    case 'mode': { const ws = s.weapons[cmd.weapon]; if (!ws) return 'No such weapon'; ws.mode = cmd.mode; if (cmd.mode === 'hold') ws.target = null; return 'ok'; }
+    case 'decoyAuto': s.autoDecoy = cmd.on; return 'ok';
+    case 'strike': return planStrike(w, side, cmd.ships, cmd.target, cmd.perShip, cmd.tot);
   }
+}
+
+/**
+ * Time-on-target strike: every listed ship launches so that its missiles arrive at `tot`.
+ * Launch times come from the same flight-time estimate the AI uses; missiles then pace
+ * themselves. Returns 'ok' or why it cannot be done.
+ */
+export function strikeEstimate(w: World, s: Ship, target: { p: V3; v: V3 }): { tof: number; ok: boolean } {
+  const cell = s.weapons.find((x) => x.def.kind === 'missiles' && x.ammo > 0 && x.hp > 0.3);
+  if (!cell || cell.def.kind !== 'missiles') return { tof: Infinity, ok: false };
+  const M = MISSILES[cell.def.missile];
+  const R = dist(s.p, target.p);
+  const toward = [target.p[0] - s.p[0], target.p[1] - s.p[1]];
+  const closing = -((target.v[0] - s.v[0]) * toward[0] + (target.v[1] - s.v[1]) * toward[1]) / Math.max(1, R);
+  const vc = M.dv * 0.5 + Math.max(0, closing);
+  const zone = Math.min(R, 2.5e6);
+  return { tof: (R - zone) / vc + zone / (vc + 0.35 * M.dv) + 60, ok: true };
+}
+
+function planStrike(w: World, side: 'B' | 'R', ships: number[], target: number, perShip: number, tot: number): string {
+  const tr = w.tracks[side][String(target)];
+  if (!tr) return 'No track on that target';
+  let n = 0;
+  for (const id of ships) {
+    const s = w.ships.find((x) => x.id === id && x.alive && x.side === side);
+    if (!s) continue;
+    const est = strikeEstimate(w, s, tr);
+    if (!est.ok) continue;
+    const t = Math.max(w.t, tot - est.tof);
+    w.sched.push({ t, side, ship: s.id, target, count: perShip, tot });
+    n++;
+  }
+  if (!n) return 'No ship in the strike has missiles';
+  w.log.push({ t: w.t, side, msg: `Strike scheduled on track ${target}: ${n} ships × ${perShip}, time on target ${(tot / 3600).toFixed(2)} h`, kind: 'event' });
+  return 'ok';
 }
 
 // ------------------------------------------------------------ save, load, replay

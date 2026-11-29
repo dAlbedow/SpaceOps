@@ -35,11 +35,11 @@ export function doctrine(w: World, rng: Rng): void {
       case 'shadow': shadow(w, s, H); break;
       case 'mimic': mimic(w, s, H); break;
       case 'swarm': swarm(w, s, H); break;
+      case 'escort': escort(w, s, H); break;
+      case 'cutter': cutter(w, s, H); break;
     }
   }
   fireControl(w, 'R');
-  for (const k of w.sched.filter((x) => x.t <= w.t)) command(w, 'R', { c: 'salvo', ship: k.ship, target: k.target, count: k.count, tot: k.tot }, false);
-  w.sched = w.sched.filter((x) => x.t > w.t);
   massDriver(w);
 }
 
@@ -91,7 +91,7 @@ function fireControl(w: World, side: 'B' | 'R'): void {
   if (readyBig < big * 0.7 && w.t - firstSeen < 3 * 3600 && close > 6e6) return; // mass the strike
   const arrive = w.t + Math.max(...plan.map((p) => p.tof));
   for (const p of plan) {
-    w.sched.push({ t: arrive - p.tof, ship: p.s.id, target: p.tgt.id, count: p.n, tot: arrive });
+    w.sched.push({ t: arrive - p.tof, side, ship: p.s.id, target: p.tgt.id, count: p.n, tot: arrive });
     p.s.nextSalvo = w.t + 3600;
   }
   delete w.flags[`fcFirst_${side}`];
@@ -102,7 +102,7 @@ function fireControl(w: World, side: 'B' | 'R'): void {
 function defensive(w: World, s: Ship, H: Hooks): void {
   const th = inboundMissiles(w, s);
   const urgent = th.find((x) => x.tgo < 150);
-  if (urgent && s.decoys > 0 && w.t >= s.nextDecoy && s.order.type === 'doctrine') {
+  if (urgent && s.decoys > 0 && w.t >= s.nextDecoy && s.autoDecoy) {
     command(w, s.side as 'B' | 'R', { c: 'decoy', ship: s.id }, false);
     s.nextDecoy = w.t + 90;
   }
@@ -272,8 +272,48 @@ function swarm(w: World, s: Ship, H: Hooks): void {
   s.phase = 'swarm';
 }
 
+/** Tutorial escort: keep station on the freighter, and step between her and any hostile. */
+function escort(w: World, s: Ship, H: Hooks): void {
+  const fr = w.ships.find((x) => x.id === w.flags.marigold && x.alive);
+  if (!fr) { s.phase = 'alone'; return; }
+  const T = w.tracks[s.side as 'B' | 'R'];
+  const threat = Object.values(T).filter((tr) => tr.kind === 'ship' && tr.ident === 'H' && dist(tr.p, fr.p) < 3e7).sort((a, b) => dist(a.p, fr.p) - dist(b.p, fr.p))[0];
+  if (threat) {
+    const u = unit(sub(threat.p, fr.p));
+    s.auto = { type: 'hold', ref: { kind: 'ent', id: fr.id, offset: scale(u, 5e4) }, drive: dist(s.p, fr.p) > 1e6 ? 'kick' : 'transit' }; // inside 100 km: boarding impossible
+    s.phase = 'interpose';
+  } else if (s.auto.type !== 'hold' || s.phase !== 'escort') { s.auto = stationOrder(s); s.phase = 'escort'; }
+  salvo(w, s, H, 1.5e7, 3);
+}
+
+/** Tutorial cutter: run dark, then dash to the freighter on the kick stage and board her. */
+function cutter(w: World, s: Ship, H: Hooks): void {
+  const fr = w.ships.find((x) => x.id === s.dest && x.alive && x.side === 'N');
+  if (!fr) { s.phase = 'withdraw'; s.auto = { type: 'coast' }; return; }
+  if (w.t < (s.goT ?? 0)) { s.phase = 'lurking'; return; }
+  if (s.phase === 'lurking' || s.phase === '') {
+    s.auto = { type: 'hold', ref: { kind: 'ent', id: fr.id }, drive: 'transit' }; // chase her on the racing drive
+    s.phase = 'dash';
+    H.log('R', `${s.name} burns for Marigold`, 'info');
+  }
+  // an armed escort close to the freighter: fight it with what the cutter has
+  const T = w.tracks.R;
+  const esc = Object.values(T).find((tr) => tr.kind === 'ship' && tr.ident === 'H' && dist(tr.p, fr.p) < 1e5);
+  if (esc && dist(s.p, fr.p) < 6e6 && w.t >= s.nextSalvo) {
+    command(w, 'R', { c: 'salvo', ship: s.id, target: esc.id, count: 2 }, false);
+    s.nextSalvo = w.t + 3600;
+    s.phase = 'fighting';
+  }
+  if (s.kickProp < s.design.kick.propKg * 0.08 && dist(s.p, fr.p) > 5e5) { s.phase = 'withdraw'; s.auto = { type: 'coast' }; }
+}
+
 function civil(w: World, s: Ship): void {
   if (s.order.type !== 'doctrine') return;
+  if (s.role === 'convoy' && s.phase === '' && s.dest != null) {
+    s.auto = planTransfer(w, s, { kind: 'ent', id: s.dest, offset: [-3e5, 2e5, 0] }, (s.arriveT! - w.t) / 3600, 'transit').order;
+    s.phase = 'inbound';
+    return;
+  }
   if (s.phase === '' && s.dest != null) {
     // traffic control holds freighters at an anchorage 12,000 km from the depot while the crisis lasts
     s.auto = planTransfer(w, s, { kind: 'ent', id: s.dest, offset: [(s.id % 3 - 1) * 2e6, (s.id % 2 ? 1 : -1) * 1.2e7, 0] }, (s.arriveT! - w.t) / 3600, 'transit').order;
@@ -291,7 +331,10 @@ function massDriver(w: World): void {
   const tof = w.flags.mdTof ?? 9 * 3600;
   const k = w.flags.mdLeft;
   const off: V3 = [2.0e7 + (k % 4) * 1.5e6, ((k % 3) - 1) * 4e6, 0];
-  const goal = refState(w, { kind: 'ent', id: depot.id, offset: off }, 'R', w.t + tof)!;
+  const tgtShip = w.flags.mdTarget ? w.ships.find((x) => x.id === w.flags.mdTarget && x.alive) : undefined;
+  const goal = tgtShip
+    ? { p: add(add(tgtShip.p, scale(tgtShip.v, tof)), [((k % 3) - 1) * 3e6, 4e6, 0] as V3) }
+    : refState(w, { kind: 'ent', id: depot.id, offset: off }, 'R', w.t + tof)!;
   const [p0, vT] = railState(term.rail, w.t);
   // first guess: lunar escape speed straight up plus the average speed to the goal
   const m = moonPos(w.t), up = unit(sub(p0, m)), d = sub(goal.p, p0);

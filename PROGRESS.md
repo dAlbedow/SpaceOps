@@ -1,6 +1,6 @@
 # Progress
 
-STATUS: M0 Python prototype done (82 tests pass); v0.2 TypeScript game playable (branch v0.2-typescript)
+STATUS: M0 Python prototype done (82 tests pass); v0.3 TypeScript game playable (branch v0.2-typescript)
 
 ## Milestone M0: Python prototype
 
@@ -45,9 +45,27 @@ Open issues: lasers dominate slow missiles at short range (balance depends on re
 decoys); Design edits apply to the next game only; long fusion burns at a node are previewed as
 impulsive.
 
-Next: operational layer (D19), more navies and scenarios, wider tournaments, multiplayer (WEGO).
+v0.3 (29 Nov 2026), more hands-on play in the vein of Aurora 4X and Children of a Dead Earth:
+- Turn-based time: +30 s / +5 min / +1 h / +6 h / +1 day run until the time is up or an interrupt
+  fires (new contact, missile launch, own ship hit, arrival or burn complete, kills/ROE/events), each
+  switchable in the Game window; Enter repeats the last turn. Continuous speeds remain.
+- Manual fire control (Fire tab): per-weapon modes (auto, manual target, point defence self, point
+  defence area 300 km, hold), target assignment, auto-decoy toggle, and time-on-target strikes across
+  several ships with a leak forecast.
+- Engagement planner (Plan tab): for intercept times from 30 min to 24 h, delta-v against the
+  drive's budget, passing speed, time each side spends inside the other's useful laser range, and
+  coilgun hit chance from the dodge cone; fast pass or standoff; commit as an order.
+- Tutorial scenario "First Watch" (10 h): frigate Halyard escorts the tanker Marigold into L1
+  against a boarding cutter and mass-driver drones, with a nine-step guide. Crisis ROE: an inspected
+  warship is only Hostile once it acts (kick burn, fire, or closing on a neutral dark).
+
+Balance after v0.3 (9 AI-vs-AI games): Atlantic 6, Meridian 3 (screen 1-2, shadow 2-1, mimic 0-3
+for Meridian-Atlantic): the mimic plan lost its edge and needs another pass.
+
+Next: mimic-plan balance, operational layer (D19), more navies and scenarios, multiplayer (WEGO).
 
 ## Session log
 
 - 2026-11-28: v0.2 TypeScript build (scaffold, core, UI, tests) on branch v0.2-typescript.
 - 2026-11-29: v0.2.1 (Moon-safe mass driver, time-on-target pacing, screen balance, map nodes, Kalman tracks).
+- 2026-11-29: v0.3 (turn-based time with interrupts, manual fire control, engagement planner, First Watch tutorial).

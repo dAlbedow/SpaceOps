@@ -206,7 +206,11 @@ function identify(w: World, side: 'B' | 'R', tr: Track): void {
   }
   // enemy ship
   if (tr.ident === 'H') { if (inspected) tr.cls = s.cls; return; }
-  const evidence = s.thrusting === 'kick' || (s.lastFire > 0 && w.t - s.lastFire < 600) || (inspected && (!s.spoofing || tr.teleDwell >= 240));
+  // in open war an inspected enemy warship is Hostile; in a crisis (the tutorial) it takes an act:
+  // a kick burn, weapons fire, or closing on a neutral with its transponder off
+  const war = w.scenario !== 'escort';
+  const menacing = inspected && !s.transponder && w.ships.some((n) => n.side === 'N' && n.alive && dist(n.p, s.p) < 5e6);
+  const evidence = s.thrusting === 'kick' || (s.lastFire > 0 && w.t - s.lastFire < 600) || menacing || (war && inspected && (!s.spoofing || tr.teleDwell >= 240));
   if (evidence) { tr.ident = 'H'; tr.cls = inspected ? s.cls : 'Warship'; return; }
   if (s.transponder && s.spoofing) { tr.ident = 'N'; tr.cls = 'Freighter?'; return; }
   if (s.transponder) { tr.ident = 'H'; tr.cls = s.cls; return; } // broadcasting a navy ID

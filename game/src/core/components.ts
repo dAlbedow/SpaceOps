@@ -318,6 +318,26 @@ export const DESIGNS: Record<string, Design> = {
     weapons: [{ kind: 'missiles', name: 'Sparrow cells', cells: 3, missile: 'sparrow' }],
     decoys: 1, drones: 0, transponder: '',
   },
+  Cutter: {
+    cls: 'Cutter', role: 'Boarding cutter', hull: 'S', crewed: true,
+    fusion: { jetW: 3e9, ve: 3e5, propKg: 8e3 }, // a racing drive: tens of milli-g
+    kick: { type: 'chem', thrust: 2.2e6, propKg: 20e3 },
+    reactorWe: 8e6, radiatorM2: 150, radiatorT: 800, sinkJ: 1.5e10,
+    armour: { bow: [L('ablative', 0.02), L('whipple', 0.15), L('bulk', 0.03)], port: [L('whipple', 0.08)], stbd: [L('whipple', 0.08)], aft: [] },
+    telescope: 0.5, lidarW: 2e5,
+    weapons: [
+      { kind: 'laser', name: 'PD laser', beamW: 1e6, lambda: 350e-9, aperture: 0.8, role: 'pd', eff: 0.3 },
+      { kind: 'missiles', name: 'Sparrow cells', cells: 2, missile: 'sparrow' },
+    ],
+    decoys: 2, drones: 0, transponder: '',
+  },
+  Tanker: {
+    cls: 'Tanker', role: 'Fast propellant tanker', hull: 'L', crewed: true,
+    fusion: { jetW: 1.2e10, ve: 3e5, propKg: 60e3 },
+    kick: { type: 'chem', thrust: 3e6, propKg: 20e3 },
+    reactorWe: 2e7, radiatorM2: 600, radiatorT: 800, sinkJ: 2e10,
+    armour: { bow: [], port: [], stbd: [], aft: [] }, telescope: 0.3, lidarW: 0, weapons: [], decoys: 0, drones: 0, transponder: 'Tanker',
+  },
   Freighter: {
     cls: 'Freighter', role: 'Civil bulk freighter', hull: 'L', crewed: true,
     fusion: { jetW: 5e9, ve: 3e5, propKg: 80e3 },

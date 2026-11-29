@@ -29,7 +29,7 @@ function inline(onMsg: (m: OutMsg) => void): Host {
   setInterval(() => {
     const now = performance.now();
     eng.tick(now - last); last = now;
-    if (now - lastSnap > 60) { lastSnap = now; if (eng.speed > 0 || eng.w?.over) eng.snap(); }
+    if (now - lastSnap > 60) { lastSnap = now; if (eng.speed > 0 || eng.advanceTo != null || eng.w?.over) eng.snap(); }
   }, 30);
   return { mode: 'inline', send: (m) => eng.handle(m) };
 }

@@ -37,8 +37,8 @@ function powerFraction(s: Ship): number {
 }
 
 /** Threatening missile tracks for a ship: those whose closest approach to it is small. */
-export function inboundMissiles(w: World, s: Ship): { tr: Track; tgo: number; r: number }[] {
-  const T = w.tracks[s.side as 'B' | 'R'];
+export function inboundMissiles(w: World, s: Ship, side: 'B' | 'R' = s.side as 'B' | 'R'): { tr: Track; tgo: number; r: number }[] {
+  const T = w.tracks[side];
   const out: { tr: Track; tgo: number; r: number }[] = [];
   for (const k in T) {
     const tr = T[k];
@@ -62,22 +62,40 @@ export function weaponsTick(w: World, rng: Rng, s: Ship, dt: number, H: Hooks): 
   const pf = powerFraction(s);
   const threats = inboundMissiles(w, s);
   const tech = NAVIES[side].tech;
+  const missileAlive = (id: number) => w.missiles.some((m) => m.id === id && m.alive);
+  let area: { tr: Track; tgo: number; r: number }[] | null = null;
+  /** Missiles threatening this ship or any friendly within 300 km (area defence). */
+  const areaThreats = () => {
+    if (area) return area;
+    const seen = new Set<number>();
+    area = [];
+    for (const f of w.ships) {
+      if (!f.alive || (f.side !== s.side && f.side !== 'N') || dist(f.p, s.p) > 3e5) continue;
+      for (const x of inboundMissiles(w, f, side)) if (!seen.has(x.tr.id)) { seen.add(x.tr.id); area.push({ tr: x.tr, tgo: x.tgo, r: dist(s.p, x.tr.p) }); }
+    }
+    area.sort((a, b) => a.tgo - b.tgo);
+    return area;
+  };
   for (const ws of s.weapons) {
     ws.cool = Math.max(0, ws.cool - dt);
     if (ws.hp <= 0.3) continue;
+    if (ws.mode === 'hold') { ws.target = null; continue; }
     const def = ws.def;
     if (def.kind === 'laser') {
       if (pf <= 0 || s.heat >= s.design.sinkJ) continue; // no power, or the heat sink is full
       const beam = def.beamW * tech.laserBeam * pf * (ws.hp > 0.75 ? 1 : 0.5);
-      // choose a target: missiles first (shot-look-shot), then ships for main lasers
+      // choose a target by mode: missiles first (shot-look-shot), then ships for main lasers
       let tgtId: number | null = null;
       let isMissile = false;
-      const mThreat = threats.find((x) => x.r < (def.role === 'pd' ? 6e5 : 2.5e6) && inArc(s, x.tr.p, LASER_ARC) && w.missiles.some((m) => m.id === x.tr.id && m.alive));
-      if (ws.target != null && w.missiles.some((m) => m.id === ws.target && m.alive)) { tgtId = ws.target; isMissile = true; }
+      const pdList = ws.mode === 'pd-area' ? areaThreats() : threats;
+      const mThreat = pdList.find((x) => x.r < (def.role === 'pd' ? 6e5 : 2.5e6) && inArc(s, x.tr.p, LASER_ARC) && missileAlive(x.tr.id));
+      if (ws.mode === 'manual') {
+        if (ws.assigned != null && missileAlive(ws.assigned)) { tgtId = ws.assigned; isMissile = true; }
+        else if (ws.assigned != null && T[String(ws.assigned)] && inArc(s, T[String(ws.assigned)].p, LASER_ARC)) tgtId = ws.assigned;
+      } else if (ws.target != null && missileAlive(ws.target)) { tgtId = ws.target; isMissile = true; }
       else if (mThreat) { tgtId = mThreat.tr.id; isMissile = true; }
-      else if (def.role === 'main' && s.roe !== 'hold') {
-        const forced = ws.target != null && T[String(ws.target)] ? T[String(ws.target)] : null;
-        const cand = forced ? [forced] : Object.values(T).filter((tr) => tr.kind === 'ship' && tr.q >= 2 && (tr.ident === 'H' || (s.roe === 'free' && tr.ident === 'S')));
+      else if (ws.mode === 'auto' && def.role === 'main' && s.roe !== 'hold') {
+        const cand = Object.values(T).filter((tr) => tr.kind === 'ship' && tr.q >= 2 && (tr.ident === 'H' || (s.roe === 'free' && tr.ident === 'S')));
         let best: Track | null = null, bestR = Infinity;
         for (const tr of cand) {
           const r = dist(s.p, tr.p);
@@ -119,18 +137,18 @@ export function weaponsTick(w: World, rng: Rng, s: Ship, dt: number, H: Hooks): 
       }
     } else if (def.kind === 'flak') {
       if (ws.cool > 0 || ws.ammo <= 0) continue;
-      const x = threats.find((th) => th.r < def.range);
+      const x = ws.mode === 'manual' && ws.assigned != null ? (missileAlive(ws.assigned) ? { tr: T[String(ws.assigned)] ?? threats[0]?.tr, r: dist(s.p, w.missiles.find((m) => m.id === ws.assigned)!.p) } : undefined)
+        : (ws.mode === 'pd-area' ? areaThreats() : threats).find((th) => th.r < def.range);
       if (!x) continue;
-      const m = w.missiles.find((mm) => mm.id === x.tr.id && mm.alive);
-      if (!m) continue;
+      const m = w.missiles.find((mm) => mm.id === (ws.mode === 'manual' ? ws.assigned : x.tr?.id) && mm.alive);
+      if (!m || dist(s.p, m.p) > def.range) continue;
       ws.ammo--; ws.cool = 1 / def.rof; s.lastFire = w.t;
       const r = dist(s.p, m.p);
       const pk = def.pk * Math.max(0, 1 - r / def.range) + 0.04;
       if (rng.chance(pk)) { m.alive = false; stat(w, `flak:${side}`); H.log(side, `${s.name} flak killed an inbound missile at ${(r / 1e3).toFixed(1)} km`); }
     } else if (def.kind === 'coilgun') {
       if (ws.cool > 0 || ws.ammo <= 0 || pf <= 0 || s.roe === 'hold') continue;
-      const forced = ws.target != null ? T[String(ws.target)] : undefined;
-      const tr = forced ?? coilTarget(w, s);
+      const tr = ws.mode === 'manual' ? (ws.assigned != null ? T[String(ws.assigned)] : undefined) : ws.mode === 'auto' ? coilTarget(w, s) : undefined;
       if (!tr) continue;
       const r = dist(s.p, tr.p);
       if (r > 2.5e6 || tr.q < 2 || tr.err > 2000) continue;

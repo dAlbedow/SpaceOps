@@ -31,7 +31,8 @@ export function refState(w: World, ref: RefPoint, side: 'B' | 'R' | 'N', t = w.t
   if (side === 'N') return null;
   const tr = w.tracks[side][String(ref.id)];
   if (!tr) return null;
-  return { p: add(tr.p, scale(tr.v, t - tr.last)), v: tr.v, a: [0, 0, 0] };
+  const p = add(tr.p, scale(tr.v, t - tr.last));
+  return { p: ref.offset ? add(p, ref.offset) : p, v: tr.v, a: [0, 0, 0] };
 }
 
 export function thrustOf(s: Ship, drive: DriveSel): number {
@@ -45,6 +46,12 @@ export function thrustOf(s: Ship, drive: DriveSel): number {
   return Math.min(s.design.kick.thrust, s.der.gLimit * s.mass) * h;
 }
 export const accelOf = (s: Ship, drive: DriveSel): number => thrustOf(s, drive) / s.mass;
+/** Delta-v left on a drive (rocket equation on the current masses). */
+export function dvLeft(s: Ship, drive: DriveSel): number {
+  if (drive === 'transit') return s.design.fusion ? s.design.fusion.ve * log(s.mass / Math.max(1, s.mass - s.fusionProp)) : 0;
+  const dry = s.mass - s.fusionProp;
+  return KICK[s.design.kick.type].ve * log(dry / Math.max(1, dry - s.kickProp));
+}
 
 /** Station keeping / rendezvous with a moving reference (braking-curve controller). */
 export function rendezvous(s: Ship, ref: { p: V3; v: V3; a: V3 }, aMax: number, t: number, holdR = 2000, vMax = 2e4): V3 {
@@ -74,7 +81,8 @@ export function orderControl(w: World, s: Ship, rng: Rng, dt: number): Control {
       let drive = o.drive;
       const d = dist(ref.p, s.p);
       if (drive === 'transit' && accelOf(s, 'transit') <= 0) drive = 'kick';
-      const a = rendezvous(s, ref, accelOf(s, drive), w.t, d > 5e4 ? 5000 : 2000);
+      // never build up more closing speed than the drive has delta-v left to take off again
+      const a = rendezvous(s, ref, accelOf(s, drive), w.t, d > 5e4 ? 5000 : 2000, Math.max(20, 0.45 * dvLeft(s, drive)));
       return { a, drive };
     }
     case 'transfer': return transfer(w, s, o, dt, setOrder);
@@ -134,7 +142,10 @@ function transfer(w: World, s: Ship, o: Extract<Order, { type: 'transfer' }>, dt
   }
   const vr = norm(sub(s.v, ref.v));
   const brake = (vr * vr) / (2 * 0.6 * Math.max(1e-6, accelOf(s, o.drive))) + 2e5;
-  if (!useVia && (left < 1200 || d < brake)) {
+  if (o.through) {
+    // Lambert intercept without braking: fly through the encounter, then coast
+    if (left < 120) { setOrder({ type: 'coast' }); return { a: [0, 0, 0], drive: o.drive }; }
+  } else if (!useVia && (left < 1200 || d < brake)) {
     setOrder({ type: 'hold', ref: o.ref, drive: o.drive });
     return orderControl(w, s, null as unknown as Rng, dt);
   }
