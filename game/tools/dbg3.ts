@@ -1,6 +1,6 @@
 import { newWorld } from '../src/core/scenario';
 import { step } from '../src/core/sim';
-const w = newWorld(1, 'B', 'screen');
+const w = newWorld(3, 'B', 'screen');
 while (!w.over) step(w);
 const bins: Record<string, number> = {};
 for (const l of w.log) if (/burned|flak killed|killed an inbound/.test(l.msg)) { const k = (Math.floor(l.t / 300) * 5 / 60).toFixed(2); bins[k] = (bins[k] || 0) + 1; }

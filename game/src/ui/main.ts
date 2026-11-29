@@ -39,6 +39,10 @@ let planPath: V3[] = [];
 let planResult: { dv: number; ok: boolean; minHours: number; order: Order; miss: number; avail: number } | null = null;
 let planReq = 0;
 let ruler: { a: V3; b: V3 } | null = null;
+/** Maneuver node being edited: time ahead, prograde and normal delta-v (m/s), drive. */
+let node: { ship: number; dtH: number; pro: number; nor: number; drive: DriveSel } | null = null;
+let nodeDrag: 'pro' | 'nor' | null = null;
+const HANDLE_PX = 46, MPS_PER_PX = 4;
 let leakForecast: { key: string; pAny: number; mean: number } | null = null;
 let customDesigns: Record<string, Design> = {};
 let designCls = 'Constellation';
@@ -176,6 +180,7 @@ function draw(): void {
       g.stroke(); g.setLineDash([]);
     }
   }
+  drawNode(g);
   // tracks
   for (const k in S.tracks) {
     const tr = S.tracks[k];
@@ -241,6 +246,86 @@ function predicted(g: CanvasRenderingContext2D, s: Ship) {
     [x0, y0] = scr(p, view.rot ? t : S!.t); g.lineTo(x0, y0);
   }
   g.stroke(); g.setLineDash([]);
+}
+
+interface NodeGeom { pN: V3; vN: V3; tN: number; u: V3; n: V3; dv: V3; mag: number; post: { t: number; p: V3 }[]; pre: { t: number; p: V3 }[] }
+function coast(p: V3, v: V3, t: number, T: number, h = 60, sample = 600): { p: V3; v: V3; path: { t: number; p: V3 }[] } {
+  const path = [{ t, p }];
+  const n = Math.max(1, Math.ceil(T / h)), dt = T / n;
+  let next = t + sample;
+  for (let i = 0; i < n; i++) {
+    const a = gravity(p, t);
+    v = [v[0] + a[0] * dt, v[1] + a[1] * dt, 0]; p = [p[0] + v[0] * dt, p[1] + v[1] * dt, 0]; t += dt;
+    if (t >= next || i === n - 1) { path.push({ t, p }); next += sample; }
+  }
+  return { p, v, path };
+}
+function nodeGeom(): NodeGeom | null {
+  if (!node || !S) return null;
+  const s = S.ships.find((x) => x.id === node!.ship && x.alive);
+  if (!s) return null;
+  const pre = coast(s.p, s.v, S.t, Math.max(1, node.dtH * 3600));
+  const vv = hyp(pre.v[0], pre.v[1]) || 1;
+  const u: V3 = [pre.v[0] / vv, pre.v[1] / vv, 0];
+  const n: V3 = [-u[1], u[0], 0];
+  const dv: V3 = [u[0] * node.pro + n[0] * node.nor, u[1] * node.pro + n[1] * node.nor, 0];
+  const tN = S.t + node.dtH * 3600;
+  const post = coast(pre.p, [pre.v[0] + dv[0], pre.v[1] + dv[1], 0], tN, 12 * 3600, 60, 900);
+  return { pN: pre.p, vN: pre.v, tN, u, n, dv, mag: hyp(dv[0], dv[1]), post: post.path, pre: pre.path };
+}
+/** Screen direction of an inertial unit vector at time t (the rotating view turns it). */
+function scrDir(d: V3, t: number): [number, number] {
+  const a = view.rot ? -moonAngle(t) : 0, c = Math.cos(a), sn = Math.sin(a);
+  return [c * d[0] - sn * d[1], -(sn * d[0] + c * d[1])];
+}
+function handlePos(g: NodeGeom, which: 'pro' | 'nor'): [number, number] {
+  const [x, y] = scr(g.pN, g.tN);
+  const ax = which === 'pro' ? g.u : g.n;
+  const comp = which === 'pro' ? node!.pro : node!.nor;
+  const [dx, dy] = scrDir(ax, g.tN);
+  const L = HANDLE_PX + comp / MPS_PER_PX;
+  return [x + dx * L, y + dy * L];
+}
+function drawNode(g2: CanvasRenderingContext2D): void {
+  const g = nodeGeom();
+  if (!g) return;
+  const t = S!.t;
+  const line = (pts: { t: number; p: V3 }[], col: string, dash: number[]) => {
+    g2.strokeStyle = col; g2.setLineDash(dash); g2.beginPath();
+    pts.forEach((q, i) => { const [x, y] = scr(q.p, view.rot ? q.t : t); i ? g2.lineTo(x, y) : g2.moveTo(x, y); });
+    g2.stroke(); g2.setLineDash([]);
+  };
+  line(g.post, 'rgba(255,179,71,.9)', [6, 4]);
+  const [x, y] = scr(g.pN, g.tN);
+  g2.strokeStyle = '#ffb347'; g2.lineWidth = 2; g2.beginPath(); g2.arc(x, y, 6, 0, Math.PI * 2); g2.stroke(); g2.lineWidth = 1;
+  for (const w of ['pro', 'nor'] as const) {
+    const [hx, hy] = handlePos(g, w);
+    const [bx, by] = (() => { const [dx, dy] = scrDir(w === 'pro' ? g.u : g.n, g.tN); return [x + dx * 8, y + dy * 8]; })();
+    g2.strokeStyle = w === 'pro' ? '#7ee08a' : '#c08bff'; g2.beginPath(); g2.moveTo(bx, by); g2.lineTo(hx, hy); g2.stroke();
+    g2.fillStyle = g2.strokeStyle; g2.beginPath(); g2.arc(hx, hy, 6, 0, Math.PI * 2); g2.fill();
+    label(g2, hx + 8, hy - 6, `${w === 'pro' ? 'prograde' : 'normal'} ${(w === 'pro' ? node!.pro : node!.nor).toFixed(0)} m/s`);
+  }
+  label(g2, x + 10, y + 16, `node ${fT(g.tN)} · Δv ${fV(g.mag)}`);
+  // closest approach of the new path to the selected contact (straight-line track prediction)
+  const tr = lastTrackSel != null ? S!.tracks[String(lastTrackSel)] : undefined;
+  if (tr) {
+    let best = Infinity, bt = 0, bp: V3 = g.pN;
+    for (const q of g.post) { const tp: V3 = [tr.p[0] + tr.v[0] * (q.t - S!.t), tr.p[1] + tr.v[1] * (q.t - S!.t), 0]; const d = dist(q.p, tp); if (d < best) { best = d; bt = q.t; bp = q.p; } }
+    const [cx, cy] = scr(bp, view.rot ? bt : t);
+    g2.strokeStyle = '#ff6a5a'; g2.beginPath(); g2.arc(cx, cy, 5, 0, Math.PI * 2); g2.stroke();
+    label(g2, cx + 8, cy + 4, `CPA T${tr.id}: ${fD(best)} at ${fT(bt)}`);
+  }
+}
+function nodeReadout(): string {
+  const g = nodeGeom();
+  const s = node ? S?.ships.find((x) => x.id === node!.ship) : undefined;
+  if (!g || !s || !node) return '';
+  const am = node.drive === 'kick' ? s.der.kickAccel : s.der.transitAccel;
+  const burnS = am > 0 ? g.mag / am : Infinity;
+  const kDv = KICK[s.design.kick.type].ve * Math.log((s.mass - s.fusionProp) / Math.max(1, s.mass - s.fusionProp - s.kickProp));
+  const tDv = s.design.fusion ? s.design.fusion.ve * Math.log(s.mass / Math.max(1, s.mass - s.fusionProp)) : 0;
+  const avail = node.drive === 'kick' ? kDv : tDv;
+  return `<p>Node at ${fT(g.tN)}: Δv ${fV(g.mag)} of ${fV(avail)} available; burn ${burnS < 120 ? burnS.toFixed(0) + ' s' : (burnS / 3600).toFixed(1) + ' h'}${burnS > 600 ? ' <span class="warn">(long burn: the orange path is the impulsive approximation)</span>' : ''}${g.mag > avail ? ' <span class="bad">exceeds the budget</span>' : ''}.</p>`;
 }
 
 const selShip = (): Ship | undefined => (sel?.kind === 'ship' && S ? S.ships.find((s) => s.id === sel!.id && s.alive) : undefined);
@@ -316,6 +401,7 @@ function describeOrder(o: Order): string {
     case 'hold': return `Hold station on ${refName(o.ref)} (${o.drive})`;
     case 'transfer': return `Transfer to ${refName(o.ref)}, arrive ${fT(o.arrive)} (${o.drive}${o.pass ? ', fast pass' : ''})`;
     case 'burn': return `Burn ${fV(o.dv)} remaining (${o.drive})`;
+    case 'node': return `Node at ${fT(o.t)}: ${fV(o.dv)} (${o.drive})`;
     default: return o.type;
   }
 }
@@ -346,7 +432,14 @@ function planHTML(): string {
    <select id="pl-drive"><option value="transit">Fusion drive (${fG(s.der.transitAccel)})</option><option value="kick">Kick stage (${fG(s.der.kickAccel)})</option></select></div>
   <div class="row"><button data-act="plan">Compute</button><label class="sub"><input id="pl-hold" type="checkbox" checked> hold station on arrival</label></div>
   <div id="pl-res">${res}</div>
-  <h3>Maneuver node: burn now</h3>
+  <h3>Maneuver node on the map</h3>
+  <p class="sub">Place a node on the coast path, then drag the green (prograde) and violet (normal) handles on the map, or type the values. The orange line is the new path; the red ring is the closest approach to the selected contact.</p>
+  <div class="row"><span class="lbl">In</span><input id="nd-h" type="number" min="0" max="24" step="0.25" value="${node?.dtH ?? 1}" style="width:64px"> h
+  <span class="lbl">pro</span><input id="nd-p" type="number" step="10" value="${node?.pro ?? 0}" style="width:70px"><span class="lbl">nor</span><input id="nd-n" type="number" step="10" value="${node?.nor ?? 0}" style="width:70px"> m/s
+  <select id="nd-d"><option value="kick" ${node?.drive !== 'transit' ? 'selected' : ''}>kick</option><option value="transit" ${node?.drive === 'transit' ? 'selected' : ''}>fusion</option></select></div>
+  <div class="row"><button data-act="nodeAdd" class="${node ? 'on' : ''}">${node ? 'Node placed' : 'Add node'}</button><button data-act="nodeExec" ${node ? '' : 'disabled'}>Execute node</button><button data-act="nodeClear" ${node ? '' : 'disabled'}>Clear</button></div>
+  <div id="nd-res">${nodeReadout()}</div>
+  <h3>Burn now</h3>
   <div class="row"><select id="bn-dir"><option value="pro">Prograde</option><option value="retro">Retrograde</option><option value="out">Radial out (from Earth)</option><option value="in">Radial in</option><option value="moon">Toward the Moon</option><option value="sel">Toward selected contact</option><option value="away">Away from selected contact</option></select>
   <input id="bn-dv" type="number" value="100" min="1" step="10" style="width:70px"> m/s
   <select id="bn-drive"><option value="kick">kick</option><option value="transit">fusion</option></select><button data-act="burn">Burn</button></div>
@@ -523,6 +616,14 @@ function act(a: string, arg?: string): void {
     }
     case 'planExec': if (s && planResult) { send({ c: 'order', ship: s.id, order: planResult.order }); toast('Transfer ordered'); planPath = []; planResult = null; renderPane(true); } break;
     case 'planClear': planPath = []; planResult = null; renderPane(true); break;
+    case 'nodeAdd': if (s) { node = { ship: s.id, dtH: Number(($('#nd-h') as HTMLInputElement).value) || 1, pro: Number(($('#nd-p') as HTMLInputElement).value) || 0, nor: Number(($('#nd-n') as HTMLInputElement).value) || 0, drive: ($('#nd-d') as HTMLSelectElement).value as DriveSel }; renderPane(true); } break;
+    case 'nodeClear': node = null; renderPane(true); break;
+    case 'nodeExec': {
+      const g = nodeGeom();
+      if (!g || !node || g.mag <= 0) break;
+      send({ c: 'order', ship: node.ship, order: { type: 'node', t: g.tN, dir: [g.dv[0] / g.mag, g.dv[1] / g.mag, 0], dv: g.mag, drive: node.drive } });
+      toast(`Node set for ${fT(g.tN)}: ${fV(g.mag)}`); node = null; renderPane(true); break;
+    }
     case 'burn': {
       if (!s) break;
       const mode = ($('#bn-dir') as HTMLSelectElement).value, dv = Number(($('#bn-dv') as HTMLInputElement).value);
@@ -675,10 +776,26 @@ function setupInput(): void {
   const c = cv();
   let drag: { x: number; y: number; cx: number; cy: number; moved: boolean; ruler: boolean } | null = null;
   c.addEventListener('mousedown', (e) => {
+    const g = nodeGeom();
+    if (g) for (const w of ['pro', 'nor'] as const) { const [hx, hy] = handlePos(g, w); if (hyp(hx - e.offsetX, hy - e.offsetY) < 10) { nodeDrag = w; return; } }
     drag = { x: e.clientX, y: e.clientY, cx: view.cx, cy: view.cy, moved: false, ruler: e.shiftKey || rulerMode };
     if (drag.ruler) { const p = unscr(e.offsetX, e.offsetY); ruler = { a: p, b: p }; }
   });
   window.addEventListener('mousemove', (e) => {
+    if (nodeDrag && node) {
+      const g = nodeGeom();
+      if (!g) return;
+      const r = c.getBoundingClientRect();
+      const [x, y] = scr(g.pN, g.tN);
+      const [dx, dy] = scrDir(nodeDrag === 'pro' ? g.u : g.n, g.tN);
+      const along = (e.clientX - r.left - x) * dx + (e.clientY - r.top - y) * dy;
+      const v = Math.round(((along - HANDLE_PX) * MPS_PER_PX) / 5) * 5;
+      if (nodeDrag === 'pro') node.pro = v; else node.nor = v;
+      const inp = document.getElementById(nodeDrag === 'pro' ? 'nd-p' : 'nd-n') as HTMLInputElement | null;
+      if (inp) inp.value = String(v);
+      const rr = document.getElementById('nd-res'); if (rr) rr.innerHTML = nodeReadout();
+      return;
+    }
     if (!drag) {
       const r = c.getBoundingClientRect();
       if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) hover(e.clientX - r.left, e.clientY - r.top, e.clientX, e.clientY);
@@ -690,6 +807,7 @@ function setupInput(): void {
     view.cx = drag.cx - dx / view.scale; view.cy = drag.cy + dy / view.scale; view.follow = false;
   });
   window.addEventListener('mouseup', (e) => {
+    if (nodeDrag) { nodeDrag = null; return; }
     if (drag && !drag.moved && !drag.ruler && e.target === c) {
       const p = pick(e.offsetX, e.offsetY);
       sel = p;
@@ -719,6 +837,15 @@ function setupInput(): void {
     else if (el.dataset.tab) setTab(el.dataset.tab);
     else if (el.dataset.s !== undefined) host.send({ type: 'speed', x: Number(el.dataset.s) });
     else if (el.dataset.l) { const k = el.dataset.l as keyof typeof view; (view as Record<string, unknown>)[k] = !view[k]; el.classList.toggle('on', !!view[k]); }
+  });
+  document.addEventListener('input', (e) => {
+    const el = e.target as HTMLInputElement;
+    if (!node || !['nd-h', 'nd-p', 'nd-n', 'nd-d'].includes(el.id)) return;
+    if (el.id === 'nd-h') node.dtH = Math.max(0, Number(el.value) || 0);
+    if (el.id === 'nd-p') node.pro = Number(el.value) || 0;
+    if (el.id === 'nd-n') node.nor = Number(el.value) || 0;
+    if (el.id === 'nd-d') node.drive = el.value as DriveSel;
+    const r = document.getElementById('nd-res'); if (r) r.innerHTML = nodeReadout();
   });
   document.addEventListener('change', (e) => {
     const el = e.target as HTMLInputElement;

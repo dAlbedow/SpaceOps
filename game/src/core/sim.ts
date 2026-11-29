@@ -247,7 +247,7 @@ export function command(w: World, side: 'B' | 'R', cmd: Command, logIt = true): 
       return 'ok';
     case 'salvo': {
       let n = 0;
-      for (let i = 0; i < cmd.count; i++) if (launchMissile(w, s, cmd.target, H)) n++;
+      for (let i = 0; i < cmd.count; i++) if (launchMissile(w, s, cmd.target, H, cmd.tot)) n++;
       if (n) w.log.push({ t: w.t, side, msg: `${s.name} launched ${n} missile${n > 1 ? 's' : ''} at track ${cmd.target}`, kind: 'info' });
       return n ? 'ok' : 'No missiles launched (no ammunition, no track, or blocked line)';
     }

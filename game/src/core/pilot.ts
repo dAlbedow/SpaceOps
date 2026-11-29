@@ -78,6 +78,12 @@ export function orderControl(w: World, s: Ship, rng: Rng, dt: number): Control {
       return { a, drive };
     }
     case 'transfer': return transfer(w, s, o, dt, setOrder);
+    case 'node': {
+      // coast until the node, turning early so the burn starts on time
+      if (w.t < o.t) return { a: [0, 0, 0], drive: o.drive, face: o.dir };
+      setOrder({ type: 'burn', dir: o.dir, dv: o.dv, drive: o.drive });
+      return { a: [0, 0, 0], drive: o.drive, face: o.dir };
+    }
     case 'burn': {
       if (o.dv <= 0) { setOrder({ type: 'coast' }); return { a: [0, 0, 0], drive: o.drive }; }
       const am = accelOf(s, o.drive);
@@ -162,7 +168,10 @@ export function avoidBodies(w: World, s: Ship, c: Control): Control {
       t += 120;
       for (const B of BODIES) {
         const bp = bodyPos(B, t);
-        if (dist(x, bp) < B.r + (B.id === 'moon' ? 300e3 : 800e3)) {
+        const now = dist(s.p, bodyPos(B, w.t));
+        const dB = dist(x, bp);
+        // only a predicted pass lower than where we are now counts (a launch from the surface is fine)
+        if (dB < B.r + (B.id === 'moon' ? 300e3 : 800e3) && dB < now - 20e3) {
           const away = unit(sub(s.p, bodyPos(B, w.t)));
           const vt = unit(sub(s.v, scale(away, (s.v[0] * away[0] + s.v[1] * away[1]))));
           s.avoidDir = unit(add(away, scale(vt, 0.5)));

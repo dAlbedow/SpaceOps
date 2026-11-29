@@ -95,7 +95,8 @@ export function newWorld(seed: number, player: 'B' | 'R' = 'B', coa?: CoaId): Wo
   const R = (d: Design, name: string, st: [V3, V3], role: string) => makeShip(w, d, 'R', name, st[0], st[1], role, Math.PI);
   const jitter = (s: [V3, V3], k: number): [V3, V3] => [add(s[0], [rng.range(-1, 1) * k, rng.range(-1, 1) * k, 0]), s[1]];
   if (plan === 'screen') {
-    const names = ['Ridgeback Huaiyang', 'Ridgeback Kaiping', 'Ridgeback Tengchong', 'Kestrel Baima', 'Kestrel Qingyun', 'Kestrel Wuyi'];
+    // the open plan trades surprise for mass: two more missile barges than the hidden plans
+    const names = ['Ridgeback Huaiyang', 'Ridgeback Kaiping', 'Ridgeback Tengchong', 'Kestrel Baima', 'Kestrel Qingyun', 'Kestrel Wuyi', 'Kestrel Taibai', 'Kestrel Lingyan'];
     names.forEach((n, i) => {
       const s = R(i < 3 ? DESIGNS.Ridgeback : DESIGNS.Kestrel, n, jitter(nearMoon([-1.4e7, (i % 2 ? 1 : -1) * 1.8e7, 0]), 1.5e6), 'strike');
       s.goT = rng.range(0.5, 2.5) * 3600; s.arriveT = s.goT + (i < 3 ? 27 : 25) * 3600;

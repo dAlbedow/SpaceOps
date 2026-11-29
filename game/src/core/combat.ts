@@ -217,7 +217,7 @@ function afterHit(w: World, tgt: Ship, by: 'B' | 'R', pts: number, H: Hooks): vo
 }
 
 // ------------------------------------------------------------ missiles
-export function launchMissile(w: World, s: Ship, targetId: number, H: Hooks): boolean {
+export function launchMissile(w: World, s: Ship, targetId: number, H: Hooks, tot?: number): boolean {
   const cell = s.weapons.find((x) => x.def.kind === 'missiles' && x.ammo > 0 && x.hp > 0.3);
   if (!cell || cell.def.kind !== 'missiles') return false;
   const T = w.tracks[s.side as 'B' | 'R'];
@@ -233,7 +233,7 @@ export function launchMissile(w: World, s: Ship, targetId: number, H: Hooks): bo
   w.missiles.push({
     id: w.nextId++, side: s.side as 'B' | 'R', mtype: cell.def.missile, launcher: s.id,
     p: add(s.p, scale([cos(ang), sin(ang), 0], s.der.radius + 30)), v: add(s.v, scale([cos(ang), sin(ang), 0], 60)),
-    dv: M.dv, alive: true, target: targetId, aim: [...tr.p] as V3, aimV: [...tr.v] as V3, seeker: null, t0: w.t, fluence: 0, boost: 0,
+    dv: M.dv, alive: true, target: targetId, aim: [...tr.p] as V3, aimV: [...tr.v] as V3, seeker: null, t0: w.t, fluence: 0, boost: 0, tot,
   });
   s.lastFire = w.t;
   return true;
@@ -298,7 +298,12 @@ export function missilesTick(w: World, rng: Rng, dt: number, H: Hooks, sig: (s: 
         w.missiles.push({ ...m, id: w.nextId++, p: add(m.p, off), v: add(m.v, scale(off, 0.5)), dv: m.dv * 0.6, dummy: true, released: true, fluence: 0, aim: [...m.aim] as V3, aimV: [...m.aimV] as V3 });
       }
     }
-    const vcT = M.dv * 0.5;
+    // time on target: pace the cruise closing speed so the whole strike arrives together
+    let vcT = M.dv * 0.5;
+    if (m.tot && !m.dummy) {
+      const left = m.tot - w.t - Math.min(R, 2.5e6) / (M.dv * 0.8);
+      if (left > 30) vcT = Math.max(200, Math.min(M.dv * 0.6, Math.max(0, R - 2.5e6) / left));
+    }
     if (m.dv > 0) {
       const ur = unit(r);
       const zem = add(r, scale(rv, tgo));

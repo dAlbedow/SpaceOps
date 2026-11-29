@@ -18,7 +18,8 @@ export type Order =
   | { type: 'coast' }
   | { type: 'hold'; ref: RefPoint; drive: DriveSel }        // station-keep
   | { type: 'transfer'; ref: RefPoint; arrive: number; drive: DriveSel; replan: number; vReq?: V3; via?: V3; viaT?: number; pass?: number } // Lambert-guided transfer
-  | { type: 'burn'; dir: V3; dv: number; drive: DriveSel }  // fixed-direction burn (maneuver node)
+  | { type: 'burn'; dir: V3; dv: number; drive: DriveSel }  // fixed-direction burn, now
+  | { type: 'node'; t: number; dir: V3; dv: number; drive: DriveSel } // maneuver node: coast, turn, then burn at t
   | { type: 'evade' };
 
 export interface WeaponState {
@@ -76,6 +77,7 @@ export interface Missile {
   aimV: V3;
   seeker: number | null; // what the seeker is actually locked on
   t0: number; fluence: number; boost: number; lost?: number;
+  tot?: number;       // planned time on target: the missile paces its cruise speed to arrive then
   dummy?: boolean;    // a decoy released by a missile: same look, no warhead
   released?: boolean; // has this missile released its decoys yet
 }
@@ -123,7 +125,7 @@ export interface World {
   orders: { t: number; side: 'B' | 'R'; ship: number; cmd: Command }[]; // replay log
   lastSensor: number;
   flags: Record<string, number>;
-  sched: { t: number; ship: number; target: number; count: number }[]; // planned launches (time on target)
+  sched: { t: number; ship: number; target: number; count: number; tot?: number }[]; // planned launches (time on target)
   stats: Record<string, number>; // counters for the after-action review and balance runs
 }
 

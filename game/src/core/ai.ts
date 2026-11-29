@@ -8,14 +8,14 @@
  */
 import { MISSILES } from './components';
 import { armed } from './damage';
-import { dist, norm, sub, V3 } from './vec';
+import { dist, norm, sub, V3, unit, add, scale } from './vec';
 import { inboundMissiles, launchMissile, Hooks } from './combat';
 import { Rng } from './rng';
 import { refState, planTransfer, accelOf } from './pilot';
 import { Order, Ship, Track, World } from './world';
 import { hooks, command } from './sim';
 import { lambert } from './lambert';
-import { railState } from './bodies';
+import { railState, moonPos } from './bodies';
 import { cos, sin } from './dmath';
 
 const H_OF = (w: World): Hooks => hooks(w);
@@ -38,7 +38,7 @@ export function doctrine(w: World, rng: Rng): void {
     }
   }
   fireControl(w, 'R');
-  for (const k of w.sched.filter((x) => x.t <= w.t)) command(w, 'R', { c: 'salvo', ship: k.ship, target: k.target, count: k.count }, false);
+  for (const k of w.sched.filter((x) => x.t <= w.t)) command(w, 'R', { c: 'salvo', ship: k.ship, target: k.target, count: k.count, tot: k.tot }, false);
   w.sched = w.sched.filter((x) => x.t > w.t);
   massDriver(w);
 }
@@ -59,7 +59,7 @@ function fireControl(w: World, side: 'B' | 'R'): void {
   const cands = Object.values(T).filter((tr) => tr.kind === 'ship' && tr.ident === 'H' && tr.err < 2e4 && !neutralNear(tr) && committed(w, side, tr.id) < 6);
   if (!cands.length) return;
   cands.sort((a, b) => value(w, b) - value(w, a));
-  const targets = cands.slice(0, 3);
+  const targets = cands.slice(0, side === 'R' && w.coa === 'screen' ? 1 : 3); // the massed screen strike saturates one ship
   // one strike: every shooter in range fires its load, spread over the targets, all arriving together
   const plan: { s: Ship; tof: number; n: number; tgt: Track }[] = [];
   for (const s of shooters) {
@@ -91,7 +91,7 @@ function fireControl(w: World, side: 'B' | 'R'): void {
   if (readyBig < big * 0.7 && w.t - firstSeen < 3 * 3600 && close > 6e6) return; // mass the strike
   const arrive = w.t + Math.max(...plan.map((p) => p.tof));
   for (const p of plan) {
-    w.sched.push({ t: arrive - p.tof, ship: p.s.id, target: p.tgt.id, count: p.n });
+    w.sched.push({ t: arrive - p.tof, ship: p.s.id, target: p.tgt.id, count: p.n, tot: arrive });
     p.s.nextSalvo = w.t + 3600;
   }
   delete w.flags[`fcFirst_${side}`];
@@ -209,14 +209,19 @@ function strike(w: World, s: Ship, H: Hooks): void {
   if (s.phase === 'staging' || s.phase === '') {
     // converge from several bearings so the defenders cannot keep their armoured bows on every threat
     const k = w.ships.filter((x) => x.side === 'R' && x.role === 'strike' && x.cls === s.cls).indexOf(s);
-    const ang = (s.cls === 'Kestrel' ? [-1.2, 0, 1.2] : [-0.5, 0.5, 0])[k % 3];
+    const ang = (s.cls === 'Kestrel' ? [-1.2, 0, 1.2, -0.6, 0.6] : [-0.5, 0.5, 0])[k % (s.cls === 'Kestrel' ? 5 : 3)];
     const R = s.cls === 'Kestrel' ? 1.8e7 : 1.2e7;
     const off: V3 = [R * cos(ang), R * sin(ang), 0];
     s.auto = planTransfer(w, s, { kind: 'ent', id: depot.id, offset: off }, Math.max(4, ((s.arriveT ?? w.t + 14 * 3600) - w.t) / 3600), 'transit').order;
     s.phase = 'approach';
   }
   // after the salvos, Ridgebacks close to laser range of the depot defenders
-  if (s.cls === 'Ridgeback' && s.phase === 'approach' && w.t > (s.arriveT ?? Infinity) + 1800) {
+  // close to laser range only once the strikes have hurt the defenders, or for a final assault
+  const T = w.tracks.R;
+  const defenders = Object.values(T).filter((tr) => tr.kind === 'ship' && tr.ident === 'H' && dist(tr.p, depot.p) < 5e6);
+  const hurt = w.ships.some((b) => b.side === 'B' && (b.killed || b.structure < b.structureMax * 0.6 || b.sub.radiators < 0.5));
+  const ready = defenders.length <= 1 || hurt || w.t > 38 * 3600;
+  if (s.cls === 'Ridgeback' && s.phase === 'approach' && w.t > (s.arriveT ?? Infinity) + 1800 && ready) {
     s.auto = { type: 'hold', ref: { kind: 'ent', id: depot.id, offset: [1.5e6, 0, 0] }, drive: 'transit' };
     s.phase = 'close';
   }
@@ -287,8 +292,11 @@ function massDriver(w: World): void {
   const k = w.flags.mdLeft;
   const off: V3 = [2.0e7 + (k % 4) * 1.5e6, ((k % 3) - 1) * 4e6, 0];
   const goal = refState(w, { kind: 'ent', id: depot.id, offset: off }, 'R', w.t + tof)!;
-  const [p0] = railState(term.rail, w.t);
-  const sol = lambert(p0, goal.p, w.t, tof, undefined, 5e4);
+  const [p0, vT] = railState(term.rail, w.t);
+  // first guess: lunar escape speed straight up plus the average speed to the goal
+  const m = moonPos(w.t), up = unit(sub(p0, m)), d = sub(goal.p, p0);
+  const guess: V3 = add(add(vT, scale(up, 2300)), scale(d, 1 / tof));
+  const sol = lambert(p0, goal.p, w.t, tof, guess, 5e4);
   if (!sol.ok) { w.flags.mdNext = w.t + 300; return; }
   const decoy = k % 3 === 0;
   if (decoy) {
