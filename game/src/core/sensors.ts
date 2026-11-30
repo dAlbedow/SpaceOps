@@ -82,18 +82,44 @@ export function sensorsTick(w: World, rng: Rng): void {
       const lidarR = o.lidar && o.design.lidarW > 0 ? LIDAR_REF * sqrt(sqrt(o.design.lidarW / 1e6)) : 0;
       const cued = o.tele != null ? w.tracks[side][String(o.tele)] : undefined;
       // ships (enemy and neutral)
+      // unresolved groups (optional, flag 'unresolved'): ships closer together than the sensor's
+      // angular resolution, as seen from here, are one brighter blob reported at their centroid
+      const merged = new Map<number, { I: number; p: V3 }>(); // leader id -> summed intensity, weighted position
+      const hidden = new Set<number>();
+      if (w.flags.unresolved) {
+        const vis = w.ships.filter((x) => x.alive && x.side !== side && losClear(o.p, x.p, w.t));
+        for (let i = 0; i < vis.length; i++) {
+          const a = vis[i];
+          if (hidden.has(a.id)) continue;
+          const ua = unit(sub(a.p, o.p));
+          let I = shipSignature(a, o.p), px = a.p[0] * I, py = a.p[1] * I, pz = a.p[2] * I, n = 1;
+          for (let j = i + 1; j < vis.length; j++) {
+            const b = vis[j];
+            if (hidden.has(b.id)) continue;
+            const res = cued && (cued.id === a.id || cued.id === b.id) ? sigT : SIG_SEARCH;
+            const ub = unit(sub(b.p, o.p));
+            if (acos(Math.min(1, dot(ua, ub))) >= res) continue;
+            const Ib = shipSignature(b, o.p);
+            I += Ib; px += b.p[0] * Ib; py += b.p[1] * Ib; pz += b.p[2] * Ib; n++;
+            hidden.add(b.id);
+          }
+          if (n > 1) merged.set(a.id, { I, p: [px / I, py / I, pz / I] });
+        }
+      }
       for (const s of w.ships) {
-        if (!s.alive || s.side === side) continue;
-        const r = dist(o.p, s.p);
-        if (!losClear(o.p, s.p, w.t)) continue;
-        const I = shipSignature(s, o.p);
+        if (!s.alive || s.side === side || hidden.has(s.id)) continue;
+        const grp = merged.get(s.id);
+        const sp: V3 = grp ? grp.p : s.p;
+        const r = dist(o.p, sp);
+        if (!losClear(o.p, sp, w.t)) continue;
+        const I = grp ? grp.I : shipSignature(s, o.p);
         const k = clutter(o.p, s.p, w.t);
         const snrS = I / (r * r) / (NEI_SEARCH * k);
         const isCued = cued && cued.id === s.id;
         const snrT = isCued ? I / (r * r) / (neiT * k) : 0;
         const pd = Math.max(detectionProbability(snrS), isCued ? detectionProbability(snrT) : 0) * sensQ;
         if (rng.next() >= pd) continue;
-        const [rp, lag] = retardedPosition(o.p, s.p, s.v);
+        const [rp, lag] = retardedPosition(o.p, sp, s.v);
         const rcs = 2 * s.der.radius * s.der.length * 0.3;
         const ranged = lidarR > 0 && r < lidarR * sqrt(sqrt(rcs / 100));
         note(s.id, { obs: o.p, sigma: isCued ? sigT : SIG_SEARCH, range: ranged, tele: !!isCued && snrT > 5, truthP: rp, truthV: s.v, lag }, 'ship');

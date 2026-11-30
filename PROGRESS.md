@@ -87,3 +87,22 @@ Next: mimic-plan balance, operational layer (D19), more navies and scenarios, mu
 - 2026-11-28: v0.2 TypeScript build (scaffold, core, UI, tests) on branch v0.2-typescript.
 - 2026-11-29: v0.2.1 (Moon-safe mass driver, time-on-target pacing, screen balance, map nodes, Kalman tracks).
 - 2026-11-29: v0.3 (turn-based time with interrupts, manual fire control, engagement planner, First Watch tutorial).
+
+## v0.4 Silent running (done, branch v0.4-silent-running)
+- 2026-11-30: plan written (roadmap doc, tab "v0.4 build plan": https://claude.ai/artifact/YPke8diK6ugeLPwprUcpGB).
+  Scope: emission postures (DARK/QUIET/ACTIVE) with break-silence rules, heat budget readout and planner heat cost,
+  seen-at range arcs from own tracks only, edge-on attitude hold while coasting, AI on postures, stretch: unresolved groups.
+  Gate: Atlantic wins Lagrange Watch >= 1 of 3 seeds without emitting; tests, determinism and browser pass clean.
+- Decisions: DARK warns (does not forbid) before a kick burn; break rules on by default; unresolved groups off by default.
+- Repo moved to dAlbedow/SpaceOps; remote updated.
+- 2026-11-30: built. core/emcon.ts: postures DARK / QUIET / ACTIVE / BATTLE (+ CUSTOM for manual toggles), break rules
+  (missile < 120 s or hit: lidar on, persists until the posture is set again; sink >= 90%: radiators out until 30%, then
+  back), heatBudget, seenAtRange / seenAt (own signature toward own track, wide-field search at SNR 5), lidarHeardRange,
+  laserHeatJ. Edge-on hold in faceDir. Doctrine AI sets postures (rules: sink only) instead of raw toggles.
+  Unresolved groups in sensorsTick behind w.flags.unresolved (off). UI: EMCON panel, keys D/Q/A/G, Fleet 'all ships',
+  posture letter in data blocks, seen-at arcs, ESM ring, planner Heat column, DARK kick-burn warning. 88 tests.
+- Added BATTLE (radiators in, lidar on) beyond the plan: it is what doctrine already did under missile attack.
+- Tournament (AI both sides) unchanged: B 6, R 3.
+- Gate (tools/silent.ts, Atlantic never lights lidar or transponder): QUIET wins 6 of 9 (screen 3/3, mimic 3/3,
+  shadow 0/3); DARK the same. Gate met. Silence loses to the shadow raid: emitting is now a real decision.
+- Next: v0.5 Solve the contact (roadmap tab). Open: a UI switch for unresolved groups; mimic balance (v0.8).

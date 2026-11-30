@@ -77,7 +77,15 @@ let debriefShown = false;
 const interrupts: { t: number; why: string }[] = [];
 let lastAdvance = 300;
 
-function send(cmd: Command): void { host.send({ type: 'cmd', cmd }); }
+function send(cmd: Command): void {
+  // DARK warns (does not forbid) before anything that lights the kick stage
+  if (cmd.c === 'order' && S) {
+    const sh = S.ships.find((x) => x.id === cmd.ship);
+    const o = cmd.order as { type: string; drive?: string };
+    if (sh && sh.posture === 'dark' && (o.drive === 'kick' || o.type === 'evade')) toast(`${sh.name} is DARK: a kick burn is a bright plume, seen far across cislunar space`);
+  }
+  host.send({ type: 'cmd', cmd });
+}
 
 // ------------------------------------------------------------ frame transforms
 /** World (inertial, Earth-centred) to view frame: optionally co-rotating with the Moon. */
@@ -271,7 +279,7 @@ function draw(): void {
     symbol(g, x, y, 'F', true);
     if (s.radiators) { g.strokeStyle = 'rgba(255,140,90,.55)'; g.beginPath(); g.arc(x, y, 10, -0.5, 0.5); g.stroke(); g.beginPath(); g.arc(x, y, 10, Math.PI - 0.5, Math.PI + 0.5); g.stroke(); }
     if (sel?.kind === 'ship' && sel.id === s.id || lastShipSel === s.id) brackets(g, x, y, 13, '#fff');
-    if (view.labels) dataBlock(g, x, y, C.F, [s.name.toUpperCase(), s.order.type === 'doctrine' ? (s.phase || s.role).toUpperCase() : s.order.type.toUpperCase()]);
+    if (view.labels) dataBlock(g, x, y, C.F, [s.name.toUpperCase(), `${(s.posture === 'custom' ? 'C' : s.posture === 'battle' ? 'G' : s.posture[0].toUpperCase())}${Object.keys(s.broken ?? {}).length ? '!' : ''} ${s.order.type === 'doctrine' ? (s.phase || s.role).toUpperCase() : s.order.type.toUpperCase()}`]);
   }
   // ruler
   if (ruler) {
@@ -355,6 +363,23 @@ function rangeRings(g: CanvasRenderingContext2D, s: Ship, W: number, H: number):
     g.beginPath(); g.moveTo(x + Math.cos(a) * R, y - Math.sin(a) * R); g.lineTo(x + Math.cos(a) * (R + l), y - Math.sin(a) * (R + l)); g.stroke();
     if (d % 30 === 0) g.fillText(String(d).padStart(3, '0'), x + Math.cos(a) * (R + 13) - 9, y - Math.sin(a) * (R + 13) + 4);
   }
+  // where hostile tracks probably see us: an arc toward each, at the estimated detection range
+  const E = S!.emcon[s.id];
+  if (E) {
+    g.save(); g.setLineDash([5, 4]); g.font = `10px ${MONO}`;
+    for (const q of E.seen) {
+      const tr = S!.tracks[String(q.track)];
+      if (!tr) continue;
+      const [tx, ty] = scr(tr.p), a = Math.atan2(ty - y, tx - x), rp = q.r * view.scale;
+      if (rp < 6 || rp > 4 * Math.max(W, H)) continue;
+      const seen = q.at < q.r;
+      g.strokeStyle = seen ? 'rgba(255,107,94,.7)' : 'rgba(255,181,71,.55)';
+      g.beginPath(); g.arc(x, y, rp, a - 0.25, a + 0.25); g.stroke();
+      g.fillStyle = g.strokeStyle; g.fillText(`SEEN ${fDs(q.r)}`, x + Math.cos(a) * rp + 4, y + Math.sin(a) * rp - 4);
+    }
+    if (E.heard) { g.setLineDash([2, 6]); g.strokeStyle = 'rgba(255,181,71,.35)'; g.beginPath(); g.arc(x, y, E.heard * view.scale, 0, Math.PI * 2); g.stroke(); }
+    g.restore();
+  }
   // emission state: only an active lidar sweeps; passive sensors emit nothing
   const em: string[] = [];
   if (s.lidar) {
@@ -369,8 +394,9 @@ function rangeRings(g: CanvasRenderingContext2D, s: Ship, W: number, H: number):
   if (!s.radiators) em.push('RADIATORS IN · RUNNING COLD');
   if (s.thrusting) em.push(s.thrusting === 'kick' ? 'KICK BURN · BRIGHT PLUME' : 'FUSION BURN · PLUME VISIBLE');
   if (s.transponder) em.push('TRANSPONDER ON');
+  em.unshift(`EMCON ${E?.label ?? s.posture.toUpperCase()}`);
   g.font = `10px ${MONO}`;
-  em.forEach((t, i) => { g.fillStyle = /ACTIVE|PLUME|TRANSPONDER/.test(t) ? C.amber : C.phos; g.fillText(t, x - R, y + R + 22 + i * 12); });
+  em.forEach((t, i) => { g.fillStyle = /ACTIVE|PLUME|TRANSPONDER|BROKEN|BATTLE/.test(t) ? C.amber : C.phos; g.fillText(t, x - R, y + R + 22 + i * 12); });
 }
 function hud(g: CanvasRenderingContext2D, W: number, H: number, ss: Ship | undefined): void {
   const [cond, col] = condition();
@@ -545,16 +571,33 @@ function shipHTML(): string {
   <dt>Thrust</dt><dd>${s.thrusting ? `<span class="warn">${s.thrusting === 'kick' ? 'KICK STAGE' : 'fusion drive'}</span> ${fG(hyp(s.accel[0], s.accel[1]))}` : 'coasting'}</dd>
   <dt>Transit Δv</dt><dd>${fV(tDv)} at ${fG(D.transitAccel)} ${bar(s.fusionProp / fusionMax)}</dd>
   <dt>Kick Δv</dt><dd>${fV(kDv)} at ${fG(D.kickAccel)} ${bar(s.kickProp / s.design.kick.propKg)}</dd>
-  <dt>Heat sink</dt><dd>${bar(s.heat / s.design.sinkJ, s.heat > 0.8 * s.design.sinkJ ? 'r' : '')}</dd>
   <dt>Structure</dt><dd>${bar(s.structure / s.structureMax)}</dd></dl>
   <h3>Orders</h3>
   <div class="row"><button data-act="doctrine" class="${s.order.type === 'doctrine' ? 'on' : ''}" title="Let the doctrine autopilot fly this ship">Doctrine</button><button data-act="coast">Coast</button><button data-act="evade" title="Random kick-stage jinks: widens every dodge cone, burns kick Δv">Evade</button><button data-act="decoy" ${s.decoys ? '' : 'disabled'}>Decoy (${s.decoys})</button><button data-act="tab" data-arg="plan">Plan a move…</button></div>
   <div class="row">ROE <span class="seg">${(['hold', 'tight', 'free'] as const).map((r) => `<button data-act="roe" data-arg="${r}" class="${s.roe === r ? 'on' : ''}" title="${r === 'hold' ? 'No offensive fire' : r === 'tight' ? 'Fire only on contacts identified Hostile' : 'Also fire on Suspect contacts (ROE risk)'}">${r}</button>`).join('')}</span></div>
-  <h3>EMCON</h3>
-  <div class="row"><button data-act="rad" class="${s.radiators ? 'on' : ''}" title="Deployed radiators dump heat but glow in the infrared and are fragile">Radiators</button><button data-act="lidar" class="${s.lidar ? 'on' : ''}" title="Lidar ranging gives fire-control tracks but is heard far away by ESM">Lidar</button><button data-act="xpdr" class="${s.transponder ? 'on' : ''}" title="Broadcast your identity">Transponder</button></div>
+  ${emconHTML(s)}
   <h3>Weapons</h3><table>${wpn}</table>
   <h3>Subsystems</h3><dl class="kv">${subs}</dl>
   <h3>Armour (laser resistance left)</h3><dl class="kv">${arm}</dl>`;
+}
+
+const POST = [['dark', 'DARK', 'D', 'Radiators in, lidar off, transponder silenced. Faintest; the heat sink fills.'], ['quiet', 'QUIET', 'Q', 'Radiators out (dimmest seen edge-on), lidar off.'], ['active', 'ACTIVE', 'A', 'Radiators out, lidar on: ranges contacts but is heard by ESM far away.'], ['battle', 'BATTLE', 'G', 'Radiators in to protect them, lidar on for point defence. The sink fills.']] as const;
+const fDur = (x: number) => !isFinite(x) ? 'never' : x < 90 ? `${x.toFixed(0)} s` : x < 5400 ? `${(x / 60).toFixed(0)} min` : `${(x / 3600).toFixed(1)} h`;
+function emconHTML(s: Ship): string {
+  const E = S!.emcon[s.id];
+  const b = E?.budget;
+  const segs = POST.map(([k, lab, key, tip]) => `<button data-act="posture" data-arg="${k}" class="${s.posture === k ? 'on' : ''}" title="${tip} (key ${key})">${lab}</button>`).join('');
+  const rules = ([['missile', 'Missile under 2 min: lidar on'], ['sink', 'Sink at 90%: radiators out'], ['hit', 'Hit: lidar on']] as const).map(([k, t]) => `<label class="sub" style="margin-right:8px"><input type="checkbox" data-act="rule" data-arg="${k}" ${s.rules[k] ? 'checked' : ''}> ${t}</label>`).join('');
+  const heat = b ? `<dt>Heat sink</dt><dd>${bar(b.frac, b.frac > 0.8 ? 'r' : b.frac > 0.6 ? 'y' : '')} ${(b.frac * 100).toFixed(0)}% · ${s.radiators ? `empties in ${fDur(b.toEmptyS)}` : `<span class="warn">full in ${fDur(b.toFullS)}</span>`} <span class="sub">(${fW(b.inW)} in, radiators reject ${fW(b.outW)})</span></dd>` : '';
+  const seen = E && E.seen.length ? E.seen.map((x) => { const tr = S!.tracks[String(x.track)]; const safe = x.at > x.r * 1.5, close = x.at > x.r; return `<tr><td>T${String(x.track).padStart(2, '0')} ${tr ? esc(tr.cls) : ''}</td><td>${fD(x.at)}</td><td class="${safe ? 'good' : close ? 'warn' : 'bad'}">${fD(x.r)}</td><td class="sub">${safe ? 'probably unseen' : close ? 'near the edge' : 'probably seen'}</td></tr>`; }).join('') : '';
+  const edge = s.edgeOn != null ? `<button data-act="edgeOff" class="on">Edge-on to T${String(s.edgeOn).padStart(2, '0')} · release</button>` : `<button data-act="edgeOn" ${lastTrackSel != null ? '' : 'disabled'} title="While coasting, keep the bow (and the radiator edges) toward the selected contact">Hold edge-on to selected contact</button>`;
+  return `<h3>EMCON <span class="sub">${esc(E?.label ?? s.posture.toUpperCase())}${s.postureBy === 'auto' ? ' · set by doctrine' : ''}</span></h3>
+  <div class="row"><span class="seg">${segs}</span><button data-act="postureAuto" class="${s.postureBy === 'auto' ? 'on' : ''}" title="Let doctrine choose the posture">Auto</button></div>
+  <div class="row">${rules}</div>
+  <dl class="kv">${heat}${E && E.heard ? `<dt>Lidar heard</dt><dd class="warn">out to ${fD(E.heard)} by enemy ESM</dd>` : ''}</dl>
+  ${seen ? `<table><tr><th>Contact</th><th>Range</th><th>Sees you at</th><th></th></tr>${seen}</table><p class="sub">"Sees you at": where a wide-field search at that contact's estimated position would probably first detect you, from your own signature toward it. It uses only your tracks, so a bad track gives a bad estimate.</p>` : ''}
+  <div class="row">${edge}</div>
+  <div class="row sub">Manual: <button data-act="rad" class="${s.radiators ? 'on' : ''}" title="Deployed radiators dump heat but glow in the infrared and are fragile">Radiators</button><button data-act="lidar" class="${s.lidar ? 'on' : ''}" title="Lidar ranging gives fire-control tracks but is heard far away by ESM">Lidar</button><button data-act="xpdr" class="${s.transponder ? 'on' : ''}" title="Broadcast your identity">Transponder</button></div>`;
 }
 
 function describeOrder(o: Order): string {
@@ -627,15 +670,15 @@ function engHTML(): string {
     ${r.options.map((o) => `<text x="${X(o.hours)}" y="${H - 3}" fill="#8aa3ae" font-size="9" text-anchor="middle">${o.hours}h</text>`).join('')}
     <text x="30" y="11" fill="#7fe3ff" font-size="10">Δv</text><text x="60" y="11" fill="#ffb347" font-size="10">passing speed (max ${fV(maxC)})</text></svg>`;
   const fs = (x: number) => !isFinite(x) ? 'stays inside' : x < 120 ? `${x.toFixed(0)} s` : `${(x / 60).toFixed(0)} min`;
-  const rows = r.options.map((o, i) => `<tr class="${o.ok ? 'click' : ''}" ${o.ok ? `data-act="engCommit" data-arg="${i}"` : ''}><td>${o.hours} h</td><td class="${o.ok ? '' : 'bad'}">${fV(o.dv)}</td><td>${o.closing ? fV(o.closing) : '—'}</td><td>${fs(o.tInOwnLaser)}</td><td>${fs(o.tInTheirLaser)}</td><td>${o.coilHit}</td><td>${o.ok ? '<button>Commit</button>' : '<span class="sub">no</span>'}</td></tr>`).join('');
-  return `${chart}<p class="sub">Useful laser range: ours ${r.ownReach ? fD(r.ownReach) : 'none (no main laser)'}, theirs ${r.theirReach ? fD(r.theirReach) : 'none'}${r.theirAssumed ? ' (assumed: class unknown)' : ''}. Coilgun column: hit chance at 1,000 km against a target dodging on its kick stage (dodge cone ½·a·t²).</p>
-  <table><tr><th>Meet in</th><th>Δv</th><th>Passing</th><th>Them in our laser</th><th>Us in theirs</th><th>Coilgun</th><th></th></tr>${rows}</table>`;
+  const rows = r.options.map((o, i) => `<tr class="${o.ok ? 'click' : ''}" ${o.ok ? `data-act="engCommit" data-arg="${i}"` : ''}><td>${o.hours} h</td><td class="${o.ok ? '' : 'bad'}">${fV(o.dv)}</td><td>${o.closing ? fV(o.closing) : '—'}</td><td>${fs(o.tInOwnLaser)}</td><td>${fs(o.tInTheirLaser)}</td><td>${o.coilHit}</td><td class="${o.sinkShare > 1 ? 'bad' : o.sinkShare > 0.5 ? 'warn' : ''}" title="${(o.heatJ / 1e9).toFixed(1)} GJ of laser waste heat">${o.heatJ ? (o.sinkShare * 100).toFixed(0) + '%' : '—'}</td><td>${o.ok ? '<button>Commit</button>' : '<span class="sub">no</span>'}</td></tr>`).join('');
+  return `${chart}<p class="sub">Useful laser range: ours ${r.ownReach ? fD(r.ownReach) : 'none (no main laser)'}, theirs ${r.theirReach ? fD(r.theirReach) : 'none'}${r.theirAssumed ? ' (assumed: class unknown)' : ''}. Coilgun column: hit chance at 1,000 km against a target dodging on its kick stage (dodge cone ½·a·t²). Heat: main-laser waste heat for the pass (standoff: 10 min of fire) as a share of the heat sink's free room; over 100% means the radiators must come out to keep firing.</p>
+  <table><tr><th>Meet in</th><th>Δv</th><th>Passing</th><th>Them in our laser</th><th>Us in theirs</th><th>Coilgun</th><th>Heat</th><th></th></tr>${rows}</table>`;
 }
 
 function fleetHTML(): string {
   if (!S) return '';
   const rows = S.ships.map((s) => `<tr class="click ${sel?.kind === 'ship' && sel.id === s.id ? 'sel' : ''}" data-act="selShip" data-arg="${s.id}"><td>${esc(s.name)}</td><td class="sub">${esc(s.cls)}</td><td>${s.alive ? (s.order.type === 'doctrine' ? esc(s.phase || s.role) : esc(s.order.type)) : '<span class="bad">lost</span>'}</td><td>${s.alive ? bar(s.structure / s.structureMax) : ''}</td><td>${s.thrusting ? '🔥' : ''}${s.radiators ? '' : '❄'}${s.lidar ? '◉' : ''}</td></tr>`).join('');
-  return `<h3>Fleet — ${esc(NAVIES[S.player].short)} (${esc(NAVIES[S.player].doctrine)})</h3><table><tr><th>Ship</th><th>Class</th><th>Doing</th><th>Hull</th><th></th></tr>${rows}</table><p class="sub">🔥 burning (bright) · ❄ radiators retracted (running cold) · ◉ lidar on (heard by ESM)</p>`;
+  return `<h3>Fleet — ${esc(NAVIES[S.player].short)} (${esc(NAVIES[S.player].doctrine)})</h3><table><tr><th>Ship</th><th>Class</th><th>Doing</th><th>Hull</th><th></th></tr>${rows}</table><div class="row">All ships: ${POST.map(([k, lab]) => `<button data-act="postureAll" data-arg="${k}">${lab}</button>`).join('')}<button data-act="postureAll" data-arg="auto">Auto</button></div><p class="sub">🔥 burning (bright) · ❄ radiators retracted (running cold) · ◉ lidar on (heard by ESM). On the plot, the letter before a ship's task is its posture: D dark, Q quiet, A active, G battle, C custom; ! means a rule broke silence.</p>`;
 }
 
 interface Threat { tr: Track; grp: number; r: number; closing: number; tca: number; dca: number; who: string }
@@ -919,6 +962,12 @@ function act(a: string, arg?: string): void {
     case 'evade': if (s) send({ c: 'order', ship: s.id, order: { type: 'evade' } }); break;
     case 'decoy': if (s) send({ c: 'decoy', ship: s.id }); break;
     case 'roe': if (s) send({ c: 'roe', ship: s.id, roe: arg as Ship['roe'] }); break;
+    case 'posture': if (s) send({ c: 'posture', ship: s.id, posture: arg as Ship['posture'] }); break;
+    case 'postureAll': for (const x of S.ships) if (x.alive) send({ c: 'posture', ship: x.id, posture: arg as Ship['posture'] | 'auto' }); toast(`All ships: ${arg!.toUpperCase()}`); break;
+    case 'postureAuto': if (s) send({ c: 'posture', ship: s.id, posture: 'auto' }); break;
+    case 'rule': if (s && arg) send({ c: 'rules', ship: s.id, [arg]: !s.rules[arg as 'missile'] }); break;
+    case 'edgeOn': if (s && lastTrackSel != null) { send({ c: 'edgeOn', ship: s.id, track: lastTrackSel }); toast(`${s.name}: bow and radiator edges toward T${lastTrackSel} while coasting`); } break;
+    case 'edgeOff': if (s) send({ c: 'edgeOn', ship: s.id, track: null }); break;
     case 'rad': if (s) send({ c: 'emcon', ship: s.id, radiators: !s.radiators }); break;
     case 'lidar': if (s) send({ c: 'emcon', ship: s.id, lidar: !s.lidar }); break;
     case 'xpdr': if (s) send({ c: 'emcon', ship: s.id, transponder: !s.transponder }); break;
@@ -1150,14 +1199,14 @@ function showBrief(): void {
   if (!S) { setTimeout(showBrief, 100); return; }
   const ov = $('#ov');
   const tut = S.scenario === 'escort';
-  ov.innerHTML = `<div class="card"><h1>${tut ? 'First Watch' : 'Lagrange Watch'}</h1><p class="sub">SpaceOps v0.3 · ${tut ? 'tutorial · ' : ''}cislunar space, the 2250s · seed ${S.seed}</p>
+  ov.innerHTML = `<div class="card"><h1>${tut ? 'First Watch' : 'Lagrange Watch'}</h1><p class="sub">SpaceOps v0.4 · ${tut ? 'tutorial · ' : ''}cislunar space, the 2250s · seed ${S.seed}</p>
   <p>${esc(S.brief)}</p>
   <h2>How it works</h2><ul>
   <li>Time is <b>turn-based</b>: +30 s … +1 day run until the time is up or something happens (a new contact, a launch, a hit, an arrival). Continuous speeds are there too.</li>
   <li>Your ships fly their <b>doctrine</b> until you give an order. Plan intercepts in the <b>Plan</b> tab (engagement planner, maneuver nodes) and run your weapons by hand in the <b>Fire</b> tab.</li>
   <li><b>Fusion drives</b> push at milli-g: moves take many hours and their plumes are seen across cislunar space. <b>Kick stages</b> give about a g for a few hundred m/s: spend them on dodges and intercepts.</li>
   <li>The map is in the <b>rotating frame</b> (Earth–Moon line fixed), so L-points stand still. Contacts are light-delayed and uncertain; the Moon hides what is behind it.</li>
-  <li>Hold the depot within 5,000 km. Strict ROE: only contacts identified Hostile may be engaged.</li></ul>
+  <li><b>Emissions</b>: every ship has a posture (D dark, Q quiet, A active, G battle). Deployed radiators and lidar can be seen or heard hundreds of thousands of km away; running dark fills the heat sink, which vents on its own at 90%. The Ship tab shows where each contact probably sees you.</li><li>Hold the depot within 5,000 km. Strict ROE: only contacts identified Hostile may be engaged.</li></ul>
   <p class="sub">Keys: Space pause · 1–6 speed · B side bar · Tab cycle ships · wheel zoom · drag pan · Shift-drag ruler · R rotating/inertial frame.</p>
   <div class="row"><button class="big on" id="go">${tut ? 'Begin the tutorial' : 'Begin (paused)'}</button>${tut ? '<button data-act="startLagrange">Skip to Lagrange Watch</button>' : '<button data-act="startTutorial">Play the tutorial first</button>'}</div></div>`;
   ov.classList.add('show');
@@ -1256,11 +1305,11 @@ function setupInput(): void {
       lastTrackSel = p.id; sel = p;
       html = `<div class="ch">T${tr.id} ${esc(tr.cls.toUpperCase())} · ${identLabel(tr.ident).toUpperCase()}</div>
         ${tr.ident !== 'N' && tr.kind === 'ship' ? `<button data-act="engageOn" data-arg="${tr.id}">Engage…  (E)</button><button data-act="interceptOn" data-arg="${tr.id}">Intercept options…  (I)</button>${own ? `<button data-act="ctxStandoff">Close to 500 km (${esc(own.name)})</button>` : ''}` : ''}
-        ${tr.kind === 'ship' ? `<button data-act="teleOn" data-arg="${tr.id}">Point telescope  (T)</button>` : ''}<button data-act="centerOn" data-arg="${tr.id}">Center</button>`;
+        ${tr.kind === 'ship' ? `<button data-act="teleOn" data-arg="${tr.id}">Point telescope  (T)</button>` : ''}${tr.kind === 'ship' && own ? `<button data-act="edgeOn">Hold edge-on (${esc(own.name)})</button>` : ''}<button data-act="centerOn" data-arg="${tr.id}">Center</button>`;
     } else if (p?.kind === 'ship') {
       const sh = S.ships.find((x) => x.id === p.id)!;
       lastShipSel = p.id; sel = p;
-      html = `<div class="ch">${esc(sh.name.toUpperCase())}</div><button data-act="tab" data-arg="plan">Plan move…</button><button data-act="doctrine">Doctrine</button><button data-act="coast">Coast</button><button data-act="evade">Evade (kick jinks)</button><button data-act="decoy">Drop decoy</button><button data-act="ctxCold">${sh.radiators ? 'Run cold (radiators in)' : 'Deploy radiators'}</button><button data-act="tab" data-arg="wpn">Weapons…</button>`;
+      html = `<div class="ch">${esc(sh.name.toUpperCase())}</div><button data-act="tab" data-arg="plan">Plan move…</button><button data-act="doctrine">Doctrine</button><button data-act="coast">Coast</button><button data-act="evade">Evade (kick jinks)</button><button data-act="decoy">Drop decoy</button><button data-act="posture" data-arg="dark">Go dark  (D)</button><button data-act="posture" data-arg="quiet">Quiet  (Q)</button><button data-act="posture" data-arg="active">Active: lidar on  (A)</button><button data-act="tab" data-arg="wpn">Weapons…</button>`;
     } else {
       ctxPoint = unscr(e.offsetX, e.offsetY);
       html = own ? `<div class="ch">${esc(own.name.toUpperCase())} · MARKED POINT</div><button data-act="ctxMove" data-arg="transit">Move here (fusion)</button><button data-act="ctxMoveKick" data-arg="kick">Move here (kick stage)</button><button data-act="nextEvent">Next event</button>` : `<div class="ch">SELECT ONE OF YOUR SHIPS FIRST</div><button data-act="nextEvent">Next event</button>`;
@@ -1321,6 +1370,7 @@ function setupInput(): void {
     else if ((e.key === 'i' || e.key === 'I') && lastTrackSel != null) act('interceptOn', String(lastTrackSel));
     else if (e.key >= '1' && e.key <= '6') host.send({ type: 'speed', x: sp[Number(e.key) - 1] });
     else if (e.key === 'b' || e.key === 'B') document.body.classList.toggle('noside');
+    else if ('dqagDQAG'.includes(e.key) && e.key.length === 1) { const k = e.key.toLowerCase(); act('posture', k === 'd' ? 'dark' : k === 'q' ? 'quiet' : k === 'a' ? 'active' : 'battle'); }
     else if (e.key === 'r' || e.key === 'R') { view.rot = !view.rot; trails.clear(); }
     else if (e.key === 'c' || e.key === 'C') view.follow = !view.follow;
     else if (e.key === 'Escape') { document.querySelectorAll('.win.open').forEach((w) => w.classList.remove('open')); $('#ov').classList.remove('show'); }

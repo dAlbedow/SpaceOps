@@ -35,6 +35,9 @@ export interface WeaponState {
   hp: number;            // 0..1
 }
 
+/** Emission posture (v0.4): see emcon.ts. 'custom' = the player's own radiator/lidar toggles. */
+export type Posture = 'dark' | 'quiet' | 'active' | 'battle' | 'custom';
+
 export interface Ship {
   id: number; side: Side; name: string; cls: string; crewed: boolean;
   design: Design; der: Derived;
@@ -72,6 +75,12 @@ export interface Ship {
   nextSalvo: number; nextDecoy: number;
   autoDecoy: boolean;           // drop decoys automatically when missiles are close
   avoidUntil?: number; avoidDir?: V3; avoidCheck?: number; // terrain avoidance
+  posture: Posture;             // emission posture
+  postureBy: 'auto' | 'player'; // who set it: the doctrine AI re-sets 'auto' postures
+  rules: { missile: boolean; sink: boolean; hit: boolean }; // break-silence rules
+  broken: { missile?: number; sink?: number; hit?: number }; // rules that fired (game time), until the posture is set again
+  edgeOn: number | null;        // track id to hold the bow (radiators edge-on) toward while coasting
+  lastStructure: number;        // for the 'hit' rule
 }
 
 export interface Missile {
@@ -148,4 +157,7 @@ export type Command =
   | { c: 'tele'; ship: number; track: number | null }
   | { c: 'mode'; ship: number; weapon: number; mode: WeaponMode }
   | { c: 'decoyAuto'; ship: number; on: boolean }
+  | { c: 'posture'; ship: number; posture: Posture | 'auto' }
+  | { c: 'rules'; ship: number; missile?: boolean; sink?: boolean; hit?: boolean }
+  | { c: 'edgeOn'; ship: number; track: number | null }
   | { c: 'strike'; ship: number; ships: number[]; target: number; perShip: number; tot: number };

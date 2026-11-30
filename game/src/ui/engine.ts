@@ -3,6 +3,8 @@
  * available) and talks to the interface only through messages: commands in, snapshots out.
  */
 import { newWorld, newEscort, briefing, replay, COAS, CoaId } from '../core/scenario';
+import { heatBudget, HeatBudget, lidarHeardRange, postureLabel, seenAt } from '../core/emcon';
+import { dist } from '../core/vec';
 import { step, command, serialize, deserialize, rehydrate } from '../core/sim';
 import { planTransfer } from '../core/pilot';
 import { trajectory } from '../core/lambert';
@@ -48,7 +50,11 @@ export interface Snapshot {
   truth?: { ships: World['ships']; tracksAtEnd: World['tracks']['B'] };
   sched: number; stats: World['stats']; advanceTo: number | null; irq: Irq;
   scenario: World['scenario']; flags: Record<string, number>;
+  emcon: Record<number, EmconView>;
 }
+
+/** Per own ship: posture, heat budget, where hostile tracks probably see it, how far its lidar is heard. */
+export interface EmconView { label: string; budget: HeatBudget; seen: { track: number; r: number; at: number }[]; heard: number }
 
 export class Engine {
   w: World | null = null;
@@ -179,8 +185,19 @@ export class Engine {
       decoys: w.decoys.filter((d) => d.side === P), structs: w.structs,
       log: w.log.filter((l) => l.side === P || l.side === 'all').slice(-200), score: w.score, control: w.control,
       brief: briefing(w, P), coa: w.over || P === 'R' ? w.coa : '', intel: w.intel, coaName: COAS[(w.over || P === 'R' ? w.coa : w.intel) as CoaId]?.name ?? '', scenario: w.scenario, flags: { marigold: w.flags.marigold ?? 0, cutter: w.flags.cutter ?? 0, escortShip: w.flags.escortShip ?? 0, board: w.flags.board ?? 0 }, seed: w.seed,
-      sched: w.sched.length, stats: w.stats, advanceTo: this.advanceTo, irq: this.irq,
+      sched: w.sched.length, stats: w.stats, advanceTo: this.advanceTo, irq: this.irq, emcon: {},
     };
+    for (const s of own) {
+      if (!s.alive) continue;
+      const seen: EmconView['seen'] = [];
+      for (const k in w.tracks[P]) {
+        const tr = w.tracks[P][k];
+        if (tr.kind !== 'ship' || tr.ident === 'F' || tr.ident === 'N' || tr.ident === 'D') continue;
+        seen.push({ track: tr.id, r: seenAt(w, s, tr), at: dist(tr.p, s.p) });
+      }
+      seen.sort((a, b) => a.at - b.at);
+      snap.emcon[s.id] = { label: postureLabel(s), budget: heatBudget(s), seen: seen.slice(0, 6), heard: lidarHeardRange(s) };
+    }
     if (w.over) snap.truth = { ships: w.ships, tracksAtEnd: w.tracks[P] };
     this.emit({ type: 'snap', snap });
   }

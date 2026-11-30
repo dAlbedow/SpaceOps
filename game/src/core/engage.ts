@@ -8,6 +8,7 @@ import { log, sqrt } from './dmath';
 import { lambert, propagate } from './lambert';
 import { Ship, Track, World, Order } from './world';
 import { add, dist, norm, scale, sub, unit, V3 } from './vec';
+import { laserHeatJ } from './emcon';
 
 export interface EngageOption {
   hours: number;
@@ -17,6 +18,8 @@ export interface EngageOption {
   tInOwnLaser: number;  // seconds the target spends inside our useful laser range (pass)
   tInTheirLaser: number;// seconds we spend inside theirs
   coilHit: string;      // qualitative coilgun hit chance at 1,000 km
+  heatJ: number;        // main-laser waste heat for the time the target is in reach (standoff: 10 min of fire)
+  sinkShare: number;    // heatJ as a fraction of the heat sink's free capacity (over 1: radiators must come out)
   missilesReach: boolean;
   order: Order;
 }
@@ -81,7 +84,11 @@ export function engagementPlan(w: World, s: Ship, tr: Track, mode: 'pass' | 'sta
       tInOwnLaser: mode === 'pass' ? (2 * ownReach) / vc : Infinity,
       tInTheirLaser: mode === 'pass' ? (2 * theirReach) / vc : standoff < theirReach ? Infinity : 0,
       coilHit, missilesReach, order,
+      heatJ: 0, sinkShare: 0,
     });
+    const o = options[options.length - 1];
+    o.heatJ = laserHeatJ(s, mode === 'pass' ? Math.min(o.tInOwnLaser, 3600) : 600);
+    o.sinkShare = o.heatJ / Math.max(1, s.design.sinkJ - s.heat);
   }
   return { options, ownReach, theirReach, theirAssumed: !known, budget, drive };
 }

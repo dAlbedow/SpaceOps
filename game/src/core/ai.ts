@@ -106,18 +106,22 @@ function defensive(w: World, s: Ship, H: Hooks): void {
     command(w, s.side as 'B' | 'R', { c: 'decoy', ship: s.id }, false);
     s.nextDecoy = w.t + 90;
   }
-  if (s.order.type !== 'doctrine') return;
+  if (s.order.type !== 'doctrine' || s.postureBy === 'player') return;
+  // AI ships keep their own thresholds (below the sink rule) and do not light lidar on a missile
+  // alone: they go to the posture that matches what v0.3 doctrine did
+  s.rules.missile = false; s.rules.hit = false; s.rules.sink = true;
   // radiators: retract when missiles are close and the sink has room; shadow ships run cold
   const sinkFrac = s.heat / s.design.sinkJ;
   const wantCold = s.role === 'shadow' && (s.phase === 'cold' || s.phase === 'run');
-  if (urgent && sinkFrac < 0.6) s.radiators = false;
-  else if (wantCold && sinkFrac < 0.85) s.radiators = false;
-  else s.radiators = true;
+  const radiators = !((urgent && sinkFrac < 0.6) || (wantCold && sinkFrac < 0.85));
   // lidar only when a fight is near (it is heard far away)
   const T = w.tracks[s.side as 'B' | 'R'];
   let near = Infinity;
   for (const k in T) { const tr = T[k]; if (tr.kind === 'ship' && (tr.ident === 'H' || tr.ident === 'S')) near = Math.min(near, dist(tr.p, s.p)); }
-  s.lidar = near < 6e7 && s.design.lidarW > 0 && s.phase !== 'cold' && s.phase !== 'disguised';
+  const lidar = near < 6e7 && s.design.lidarW > 0 && s.phase !== 'cold' && s.phase !== 'disguised';
+  const want = radiators ? (lidar ? 'active' : 'quiet') : (lidar ? 'battle' : 'dark');
+  if (s.posture !== want) { s.posture = want; s.broken = {}; }
+  s.postureBy = 'auto';
 }
 
 function hostiles(w: World, s: Ship, maxR: number, allowSuspect = false): Track[] {
