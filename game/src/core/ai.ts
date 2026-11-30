@@ -6,7 +6,7 @@
  * Atlantic Federation: Needle + Wall (pickets triangulate, a laser wall holds the depot).
  * Meridian Commonwealth: Swarm + Salvo (mass-driver drones, missile barges, a hidden plan).
  */
-import { MISSILES } from './components';
+import { MISSILES, MissileType } from './components';
 import { armed } from './damage';
 import { dist, norm, sub, V3, unit, add, scale } from './vec';
 import { inboundMissiles, launchMissile, Hooks } from './combat';
@@ -65,7 +65,7 @@ function fireControl(w: World, side: 'B' | 'R'): void {
   for (const s of shooters) {
     const cells = s.weapons.filter((x) => x.def.kind === 'missiles' && x.ammo > 0 && x.hp > 0.3);
     const ammo = cells.reduce((a, c) => a + c.ammo, 0);
-    const M = MISSILES[(cells[0].def as { missile: 'lance' | 'sparrow' }).missile];
+    const M = MISSILES[(cells[0].def as { missile: MissileType }).missile];
     const maxR = s.cls === 'Kestrel' ? 3e7 : 2e7;
     const inRange = targets.filter((t) => dist(s.p, t.p) <= maxR);
     if (!inRange.length) continue;

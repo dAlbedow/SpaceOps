@@ -97,6 +97,7 @@ export interface Missile {
   tot?: number;       // planned time on target: the missile paces its cruise speed to arrive then
   dummy?: boolean;    // a decoy released by a missile: same look, no warhead
   released?: boolean; // has this missile released its decoys yet
+  stage?: number;     // two-stage missiles: 2 once the kill vehicle is on its own
 }
 
 export interface Slug { id: number; side: 'B' | 'R'; shooter: number; p: V3; v: V3; m: number; die: number }
