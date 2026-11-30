@@ -5,6 +5,7 @@ const coas = (process.argv[2] === 'all' ? ['screen', 'shadow', 'mimic'] : [proce
 const a = Number(process.argv[3] || 1), b = Number(process.argv[4] || 4);
 for (const coa of coas) for (let seed = a; seed <= b; seed++) {
   const w = newWorld(seed, 'B', coa);
+  if (process.env.AO) w.flags.ao = 1;
   const t0 = performance.now(); let n = 0;
   while (!w.over && n < 4e6) { step(w); n++; }
   const lost = (side: string) => w.ships.filter((s) => s.side === side && !s.alive).map((s) => s.cls[0]).join('');

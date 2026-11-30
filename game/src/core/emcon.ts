@@ -69,14 +69,17 @@ export function emconTick(w: World, s: Ship, log: Hooks['log']): void {
     delete s.broken.sink;
     if (s.postureBy === 'player') log(s.side as 'B' | 'R', `${s.name}: heat sink vented to ${(sinkFrac * 100).toFixed(0)}%, back to ${s.posture.toUpperCase()}`, 'info');
   }
+  const pingOver = s.pingUntil !== undefined && s.pingUntil <= w.t;
+  if (pingOver) delete s.pingUntil;
   if (s.posture === 'custom') {
-    if (s.broken.missile !== undefined || s.broken.hit !== undefined) s.lidar = s.design.lidarW > 0;
+    if (pingOver) { s.lidar = s.pingPrev ?? s.lidar; delete s.pingPrev; }
+    if (s.broken.missile !== undefined || s.broken.hit !== undefined || (s.pingUntil ?? 0) > w.t) s.lidar = s.design.lidarW > 0;
     if (s.broken.sink !== undefined) s.radiators = true;
     return;
   }
   const P = POSTURES[s.posture];
   s.radiators = P.radiators || s.broken.sink !== undefined;
-  s.lidar = s.design.lidarW > 0 && (P.lidar || s.broken.missile !== undefined || s.broken.hit !== undefined);
+  s.lidar = s.design.lidarW > 0 && (P.lidar || s.broken.missile !== undefined || s.broken.hit !== undefined || (s.pingUntil ?? 0) > w.t);
 }
 
 /** Short label for the plot's data block and the readouts. */

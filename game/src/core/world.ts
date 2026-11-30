@@ -81,6 +81,9 @@ export interface Ship {
   broken: { missile?: number; sink?: number; hit?: number }; // rules that fired (game time), until the posture is set again
   edgeOn: number | null;        // track id to hold the bow (radiators edge-on) toward while coasting
   lastStructure: number;        // for the 'hit' rule
+  pingUntil?: number;           // v0.5: lidar on for one look (a ping)
+  pingPrev?: boolean;           // v0.5: lidar state to restore after a ping in CUSTOM posture
+  tdp?: V3; tdv?: V3;           // v0.5: displacement and velocity from thrust alone (parallax for angles-only tracking)
 }
 
 export interface Missile {
@@ -118,6 +121,11 @@ export interface Track {
   lag: number;         // light delay on the last observation, s
   kf: KF;              // Kalman filter state
   ell: [number, number, number]; // 1-sigma error ellipse: semi-major, semi-minor (m), angle (rad)
+  flux?: number;       // v0.5: irradiance at the best observer on the last look, W/m^2 (0 = unknown, e.g. ESM)
+  from?: V3;           // v0.5: that observer's position
+  coast?: boolean;     // v0.5: not seen on the last look; position is the filter's prediction
+  rho?: number;        // v0.5: best range accuracy geometry has given so far (sigma / range)
+  anc?: { ship: number; t: number; tdp: V3; tdv: V3 }; // v0.5: parallax anchor (observer's thrust displacement)
 }
 
 export interface LogEntry { t: number; side: Side | 'all'; msg: string; kind: 'info' | 'warn' | 'kill' | 'roe' | 'event' }
@@ -160,4 +168,6 @@ export type Command =
   | { c: 'posture'; ship: number; posture: Posture | 'auto' }
   | { c: 'rules'; ship: number; missile?: boolean; sink?: boolean; hit?: boolean }
   | { c: 'edgeOn'; ship: number; track: number | null }
+  | { c: 'ping'; ship: number }
+  | { c: 'assume'; ship: number; track: number; cls: string; dark?: boolean }
   | { c: 'strike'; ship: number; ships: number[]; target: number; perShip: number; tot: number };

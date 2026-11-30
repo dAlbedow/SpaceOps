@@ -87,3 +87,42 @@ export function kfEllipse(k: KF): [number, number, number] {
   const tr = 0.5 * (a + c), dd = sqrt(Math.max(0, 0.25 * (a - c) * (a - c) + b * b));
   return [sqrt(Math.max(0, tr + dd)), sqrt(Math.max(0, tr - dd)), 0.5 * atan2(2 * b, a - c)];
 }
+
+/** 1-sigma position error along and across the line of sight from `from` (m). */
+export function kfAlongCross(k: KF, from: [number, number]): [number, number] {
+  const dx = k.x[0] - from[0], dy = k.x[1] - from[1], r = sqrt(dx * dx + dy * dy) || 1;
+  const ux = dx / r, uy = dy / r;
+  const a = k.P[I(0, 0)], b = k.P[I(0, 1)], c = k.P[I(1, 1)];
+  const along = a * ux * ux + 2 * b * ux * uy + c * uy * uy;
+  const cross = a * uy * uy - 2 * b * ux * uy + c * ux * ux;
+  return [sqrt(Math.max(0, along)), sqrt(Math.max(0, cross))];
+}
+
+/** Scalar update: measures h . [x, y, vx, vy] = z with variance r2 (Joseph form). Used for bearings. */
+/**
+ * `hold` (a unit vector): the gain may not move position or velocity along it. For a bearing this is
+ * the line of sight: a bearing says nothing about range, and letting the velocity prior decide it
+ * drags the estimate toward the observer.
+ */
+export function kfUpdateScalar(k: KF, h: [number, number, number, number], z: number, r2: number, t: number, hold?: [number, number]): void {
+  kfPredict(k, t);
+  const P = k.P;
+  const Ph = [0, 1, 2, 3].map((r) => P[I(r, 0)] * h[0] + P[I(r, 1)] * h[1] + P[I(r, 2)] * h[2] + P[I(r, 3)] * h[3]);
+  const S = h[0] * Ph[0] + h[1] * Ph[1] + h[2] * Ph[2] + h[3] * Ph[3] + r2;
+  if (!(S > 0)) return;
+  const K = Ph.map((v) => v / S);
+  if (hold) {
+    const kp = K[0] * hold[0] + K[1] * hold[1], kv = K[2] * hold[0] + K[3] * hold[1];
+    K[0] -= kp * hold[0]; K[1] -= kp * hold[1]; K[2] -= kv * hold[0]; K[3] -= kv * hold[1];
+  }
+  const y = z - (h[0] * k.x[0] + h[1] * k.x[1] + h[2] * k.x[2] + h[3] * k.x[3]);
+  for (let r = 0; r < 4; r++) k.x[r] += K[r] * y;
+  // Joseph: (I - K h) P (I - K h)^T + K r2 K^T
+  const A = new Array(16).fill(0);
+  for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) A[I(r, c)] = (r === c ? 1 : 0) - K[r] * h[c];
+  const AP = new Array(16).fill(0), N = new Array(16).fill(0);
+  for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) { let s = 0; for (let m = 0; m < 4; m++) s += A[I(r, m)] * P[I(m, c)]; AP[I(r, c)] = s; }
+  for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) { let s = 0; for (let m = 0; m < 4; m++) s += AP[I(r, m)] * A[I(c, m)]; N[I(r, c)] = s + K[r] * r2 * K[c]; }
+  for (let r = 0; r < 4; r++) for (let c = r + 1; c < 4; c++) { const m = 0.5 * (N[I(r, c)] + N[I(c, r)]); N[I(r, c)] = m; N[I(c, r)] = m; }
+  k.P = N; k.n++;
+}

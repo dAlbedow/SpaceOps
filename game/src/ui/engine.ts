@@ -5,6 +5,7 @@
 import { newWorld, newEscort, briefing, replay, COAS, CoaId } from '../core/scenario';
 import { heatBudget, HeatBudget, lidarHeardRange, postureLabel, seenAt } from '../core/emcon';
 import { dist } from '../core/vec';
+import { solutionOf, Solution } from '../core/solution';
 import { step, command, serialize, deserialize, rehydrate } from '../core/sim';
 import { planTransfer } from '../core/pilot';
 import { trajectory } from '../core/lambert';
@@ -15,7 +16,7 @@ import { V3 } from '../core/vec';
 import { engagementPlan, EngageReport } from '../core/engage';
 
 export type InMsg =
-  | { type: 'new'; seed: number; player: 'B' | 'R'; coa?: CoaId; designs?: Record<string, Design>; scenario?: 'lagrange' | 'escort' }
+  | { type: 'new'; seed: number; player: 'B' | 'R'; coa?: CoaId; designs?: Record<string, Design>; scenario?: 'lagrange' | 'escort'; classic?: boolean }
   | { type: 'speed'; x: number }
   | { type: 'advance'; seconds: number }
   | { type: 'irq'; settings: Irq }
@@ -51,6 +52,7 @@ export interface Snapshot {
   sched: number; stats: World['stats']; advanceTo: number | null; irq: Irq;
   scenario: World['scenario']; flags: Record<string, number>;
   emcon: Record<number, EmconView>;
+  ao: boolean; sol: Record<number, Solution>; // v0.5: angles-only tracking and each track's solution
 }
 
 /** Per own ship: posture, heat budget, where hostile tracks probably see it, how far its lidar is heard. */
@@ -74,7 +76,7 @@ export class Engine {
       switch (m.type) {
         case 'new': {
           if (m.designs) for (const [k, d] of Object.entries(m.designs)) DESIGNS[k] = d;
-          this.w = m.scenario === 'escort' ? newEscort(m.seed) : newWorld(m.seed, m.player, m.coa);
+          this.w = m.scenario === 'escort' ? newEscort(m.seed, !!m.classic) : newWorld(m.seed, m.player, m.coa, !!m.classic);
           this.speed = 0; this.advanceTo = null; this.seenHostile.clear(); this.prevOrders.clear(); this.prevHull.clear(); this.prime(); this.snap(); break;
         }
         case 'speed': this.speed = m.x; this.advanceTo = null; this.snap(); break;
@@ -83,11 +85,11 @@ export class Engine {
         case 'cmd': if (this.w) { const r = command(this.w, this.w.player, m.cmd); if (r !== 'ok') this.emit({ type: 'error', msg: r }); this.snap(); } break;
         case 'save': if (this.w) this.emit({ type: 'saved', json: serialize(this.w), name: `spaceops-save-H${Math.floor(this.w.t / 3600)}.json` }); break;
         case 'load': this.w = rehydrate(deserialize(m.json)); this.speed = 0; this.snap(); break;
-        case 'exportReplay': if (this.w) this.emit({ type: 'saved', name: `spaceops-replay-seed${this.w.seed}.json`, json: JSON.stringify({ kind: 'spaceops-replay', version: this.w.version, scenario: this.w.scenario, seed: this.w.seed, player: this.w.player, coa: this.w.coa, t: this.w.t, orders: this.w.orders }) }); break;
+        case 'exportReplay': if (this.w) this.emit({ type: 'saved', name: `spaceops-replay-seed${this.w.seed}.json`, json: JSON.stringify({ kind: 'spaceops-replay', version: this.w.version, scenario: this.w.scenario, seed: this.w.seed, player: this.w.player, coa: this.w.coa, t: this.w.t, orders: this.w.orders, ao: !!this.w.flags.ao }) }); break;
         case 'replay': {
           const r = JSON.parse(m.json);
           if (r.kind !== 'spaceops-replay') throw new Error('Not a SpaceOps replay');
-          this.w = replay(r.seed, r.player, r.coa, r.orders, r.t, r.scenario ?? 'lagrange');
+          this.w = replay(r.seed, r.player, r.coa, r.orders, r.t, r.scenario ?? 'lagrange', !r.ao); // replays from before v0.5 carry no 'ao': classic sensors
           this.speed = 0; this.snap(); break;
         }
         case 'plan': {
@@ -185,7 +187,7 @@ export class Engine {
       decoys: w.decoys.filter((d) => d.side === P), structs: w.structs,
       log: w.log.filter((l) => l.side === P || l.side === 'all').slice(-200), score: w.score, control: w.control,
       brief: briefing(w, P), coa: w.over || P === 'R' ? w.coa : '', intel: w.intel, coaName: COAS[(w.over || P === 'R' ? w.coa : w.intel) as CoaId]?.name ?? '', scenario: w.scenario, flags: { marigold: w.flags.marigold ?? 0, cutter: w.flags.cutter ?? 0, escortShip: w.flags.escortShip ?? 0, board: w.flags.board ?? 0 }, seed: w.seed,
-      sched: w.sched.length, stats: w.stats, advanceTo: this.advanceTo, irq: this.irq, emcon: {},
+      sched: w.sched.length, stats: w.stats, advanceTo: this.advanceTo, irq: this.irq, emcon: {}, ao: !!w.flags.ao, sol: {},
     };
     for (const s of own) {
       if (!s.alive) continue;
@@ -197,6 +199,15 @@ export class Engine {
       }
       seen.sort((a, b) => a.at - b.at);
       snap.emcon[s.id] = { label: postureLabel(s), budget: heatBudget(s), seen: seen.slice(0, 6), heard: lidarHeardRange(s) };
+    }
+    if (w.flags.ao) {
+      const liveOwn = own.filter((s) => s.alive);
+      for (const k in w.tracks[P]) {
+        const tr = w.tracks[P][k];
+        if (tr.kind === 'missile' || !liveOwn.length) continue;
+        let v = liveOwn[0]; for (const s of liveOwn) if (dist(s.p, tr.p) < dist(v.p, tr.p)) v = s;
+        snap.sol[tr.id] = solutionOf(w, tr, [v.p[0], v.p[1]]);
+      }
     }
     if (w.over) snap.truth = { ships: w.ships, tracksAtEnd: w.tracks[P] };
     this.emit({ type: 'snap', snap });
