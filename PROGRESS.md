@@ -87,3 +87,11 @@ Next: mimic-plan balance, operational layer (D19), more navies and scenarios, mu
 - 2026-11-28: v0.2 TypeScript build (scaffold, core, UI, tests) on branch v0.2-typescript.
 - 2026-11-29: v0.2.1 (Moon-safe mass driver, time-on-target pacing, screen balance, map nodes, Kalman tracks).
 - 2026-11-29: v0.3 (turn-based time with interrupts, manual fire control, engagement planner, First Watch tutorial).
+
+## v0.4 Silent running (in progress, branch v0.4-silent-running)
+- 2026-11-30: plan written (roadmap doc, tab "v0.4 build plan": https://claude.ai/artifact/YPke8diK6ugeLPwprUcpGB).
+  Scope: emission postures (DARK/QUIET/ACTIVE) with break-silence rules, heat budget readout and planner heat cost,
+  seen-at range arcs from own tracks only, edge-on attitude hold while coasting, AI on postures, stretch: unresolved groups.
+  Gate: Atlantic wins Lagrange Watch >= 1 of 3 seeds without emitting; tests, determinism and browser pass clean.
+- Decisions: DARK warns (does not forbid) before a kick burn; break rules on by default; unresolved groups off by default.
+- Repo moved to dAlbedow/SpaceOps; remote updated.
