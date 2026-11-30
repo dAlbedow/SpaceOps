@@ -39,7 +39,10 @@ function structure(w: World, side: 'B' | 'R' | 'N', name: string, kind: Structur
   return st;
 }
 
-export function newWorld(seed: number, player: 'B' | 'R' = 'B', coa?: CoaId): World {
+/** v0.5: angles-only passive tracking is the default for new games; 'classic' keeps the v0.4 sensors. */
+export const AO_DEFAULT = true;
+
+export function newWorld(seed: number, player: 'B' | 'R' = 'B', coa?: CoaId, classic = !AO_DEFAULT): World {
   const rng = new Rng(seed);
   const pick = (['screen', 'shadow', 'mimic'] as CoaId[])[rng.int(3)];
   const plan = coa ?? pick;
@@ -51,7 +54,7 @@ export function newWorld(seed: number, player: 'B' | 'R' = 'B', coa?: CoaId): Wo
     ships: [], missiles: [], slugs: [], decoys: [], structs: [],
     tracks: { B: {}, R: {} }, log: [], score: { B: 0, R: 0, detail: [] },
     coa: plan, intel, player, over: false, result: '', events: [], control: { B: 0, R: 0 },
-    endT: 48 * 3600, orders: [], lastSensor: 0, flags: {}, stats: {}, sched: [],
+    endT: 48 * 3600, orders: [], lastSensor: 0, flags: classic ? {} : { ao: 1 }, stats: {}, sched: [],
   };
   const depot = structure(w, 'B', 'Waypoint Depot (L1)', 'depot', { kind: 'lpoint', point: 'L1' }, false, 400);
   structure(w, 'N', 'Helios Array (GEO)', 'array', { kind: 'earthOrbit', r: R_GEO, phase: 0.35 }, true, 3000);
@@ -158,8 +161,8 @@ export function briefing(w: World, side: 'B' | 'R'): string {
 }
 
 /** Rebuild a battle from its seed and the player's logged orders (shareable replays). */
-export function replay(seed: number, player: 'B' | 'R', coa: CoaId, orders: World['orders'], untilT: number, scenario: World['scenario'] = 'lagrange'): World {
-  const w = scenario === 'escort' ? newEscort(seed) : newWorld(seed, player, coa);
+export function replay(seed: number, player: 'B' | 'R', coa: CoaId, orders: World['orders'], untilT: number, scenario: World['scenario'] = 'lagrange', classic = !AO_DEFAULT): World {
+  const w = scenario === 'escort' ? newEscort(seed, classic) : newWorld(seed, player, coa, classic);
   let i = 0;
   const apply = () => { while (i < orders.length && orders[i].t <= w.t) { const o = orders[i++]; command(w, o.side, o.cmd, true); } };
   apply();
@@ -173,14 +176,14 @@ export function replay(seed: number, player: 'B' | 'R', coa: CoaId, orders: Worl
  * L1 depot. A cutter running dark wants to board her; the lunar mass driver may join in.
  * About ten hours; teaches sensors, identification, turns, the engagement planner and fire control.
  */
-export function newEscort(seed: number): World {
+export function newEscort(seed: number, classic = !AO_DEFAULT): World {
   const rng = new Rng(seed ^ 0x5eed);
   const w: World = {
     version: VERSION, scenario: 'escort', seed, t: 0, dt: 10, rng: [0, 0, 0, 0], nextId: 1,
     ships: [], missiles: [], slugs: [], decoys: [], structs: [],
     tracks: { B: {}, R: {} }, log: [], score: { B: 0, R: 0, detail: [] },
     coa: 'escort', intel: 'escort', player: 'B', over: false, result: '', events: [], control: { B: 0, R: 0 },
-    endT: 11 * 3600, orders: [], lastSensor: 0, flags: {}, stats: {}, sched: [],
+    endT: 11 * 3600, orders: [], lastSensor: 0, flags: classic ? {} : { ao: 1 }, stats: {}, sched: [],
   };
   const depot = structure(w, 'B', 'Waypoint Depot (L1)', 'depot', { kind: 'lpoint', point: 'L1' }, false, 400);
   structure(w, 'N', 'Helios Array (GEO)', 'array', { kind: 'earthOrbit', r: R_GEO, phase: 0.35 }, true, 3000);

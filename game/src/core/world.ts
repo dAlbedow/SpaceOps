@@ -81,6 +81,8 @@ export interface Ship {
   broken: { missile?: number; sink?: number; hit?: number }; // rules that fired (game time), until the posture is set again
   edgeOn: number | null;        // track id to hold the bow (radiators edge-on) toward while coasting
   lastStructure: number;        // for the 'hit' rule
+  pingUntil?: number;           // v0.5: lidar on for one look (a ping)
+  pingPrev?: boolean;           // v0.5: lidar state to restore after a ping in CUSTOM posture
   tdp?: V3; tdv?: V3;           // v0.5: displacement and velocity from thrust alone (parallax for angles-only tracking)
 }
 
@@ -166,4 +168,6 @@ export type Command =
   | { c: 'posture'; ship: number; posture: Posture | 'auto' }
   | { c: 'rules'; ship: number; missile?: boolean; sink?: boolean; hit?: boolean }
   | { c: 'edgeOn'; ship: number; track: number | null }
+  | { c: 'ping'; ship: number }
+  | { c: 'assume'; ship: number; track: number; cls: string; dark?: boolean }
   | { c: 'strike'; ship: number; ships: number[]; target: number; perShip: number; tot: number };

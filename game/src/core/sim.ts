@@ -16,6 +16,7 @@ import { gravity } from './bodies';
 import { eventsTick } from './events';
 import { escortObjectives } from './escortRules';
 import { emconDefaults, emconTick, setPosture, DEFAULT_RULES } from './emcon';
+import { assumeClass } from './solution';
 
 export const VERSION = '0.4.0';
 export const DEPOT_RADIUS = 5e6; // m: armed presence within this range controls the depot
@@ -279,6 +280,19 @@ export function command(w: World, side: 'B' | 'R', cmd: Command, logIt = true): 
       if (cmd.hit !== undefined) s.rules.hit = cmd.hit;
       return 'ok';
     case 'edgeOn': s.edgeOn = cmd.track; return 'ok';
+    case 'ping':
+      if (s.design.lidarW <= 0) return 'No lidar';
+      if ((s.pingUntil ?? 0) <= w.t) s.pingPrev = s.lidar;
+      s.pingUntil = w.t + 2 * SENSOR_DT;
+      w.log.push({ t: w.t, side, msg: `${s.name} pings with lidar (heard by ESM)`, kind: 'info' });
+      return 'ok';
+    case 'assume': {
+      const tr = w.tracks[side][String(cmd.track)];
+      if (!tr) return 'No such track';
+      const r = assumeClass(w, side, tr, cmd.cls, !!cmd.dark);
+      if (r === 'ok') w.log.push({ t: w.t, side, msg: `T${cmd.track} ranged from brightness, assuming a ${cmd.dark ? 'dark ' : ''}${cmd.cls}`, kind: 'info' });
+      return r;
+    }
     case 'emcon':
       if (cmd.radiators !== undefined || cmd.lidar !== undefined) { setPosture(s, 'custom', 'player'); }
       if (cmd.radiators !== undefined) s.radiators = cmd.radiators;

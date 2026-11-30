@@ -13,8 +13,7 @@ export const __cases = cases;
  * and only the sensor model runs, so these tests isolate the tracker.
  */
 function rig(ao: boolean, nObs: 1 | 2, opts: { dark?: boolean; lidar?: boolean; obsAccel?: V3 } = {}) {
-  const w = newWorld(11, 'B', 'shadow');
-  if (ao) w.flags.ao = 1;
+  const w = newWorld(11, 'B', 'shadow', !ao);
   const blues = w.ships.filter((s) => s.side === 'B' && s.design.lidarW > 0 && s.alive);
   const red = w.ships.find((s) => s.side === 'R' && s.alive && s.design.lidarW > 0)!;
   for (const s of w.ships) if (s !== red && !blues.slice(0, nObs).includes(s)) { s.sub.sensors = 0; if (s.side !== 'B') s.p = add(s.p, [0, 0, 1e10]); }
