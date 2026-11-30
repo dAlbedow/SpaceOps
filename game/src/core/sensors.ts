@@ -12,7 +12,7 @@ import { detectionProbability, retardedPosition, segmentBlocked } from './physic
 import { Rng } from './rng';
 import { dist, dot, norm, sub, unit, V3 } from './vec';
 import { Ident, Ship, Track, World } from './world';
-import { kfInit, kfUpdate, kfErr, kfEllipse, measCov } from './kalman';
+import { kfInit, kfUpdate, kfUpdateScalar, kfErr, kfEllipse, kfPredict, measCov, KF } from './kalman';
 
 export const NEI_SEARCH = 3e-12;  // W/m^2, wide-field search
 export const NEI_TELE_1M = 3e-14; // W/m^2 for a 1 m cued telescope (scales 1/D^2)
@@ -61,7 +61,17 @@ export function shipSignature(s: Ship, from: V3): number {
   return I;
 }
 
-interface Obs { obs: V3; sigma: number; range: boolean; tele: boolean; truthP: V3; truthV: V3; lag: number }
+interface Obs { obs: V3; sigma: number; range: boolean; tele: boolean; truthP: V3; truthV: V3; lag: number; flux?: number; by?: number }
+
+/**
+ * v0.5 angles-only tracking (world flag 'ao'): a passive sensor measures direction and brightness,
+ * not range. A new track's range is guessed from brightness, assuming a typical warship with its
+ * radiators out (so a dark ship looks farther than it is); after that, range comes only from
+ * geometry: a second observer at a different bearing, the observer's own manoeuvre, or lidar.
+ * Missile tracks keep the classic model (close-in, point-defence sensors).
+ */
+export const I_REF_SHIP = 3e6;   // W/sr: assumed intensity for brightness ranging
+export const AO_INIT_SIGR = 0.6; // initial range sigma as a fraction of the guess
 
 /** Run one sensor cycle for both sides. */
 export function sensorsTick(w: World, rng: Rng): void {
@@ -122,7 +132,7 @@ export function sensorsTick(w: World, rng: Rng): void {
         const [rp, lag] = retardedPosition(o.p, sp, s.v);
         const rcs = 2 * s.der.radius * s.der.length * 0.3;
         const ranged = lidarR > 0 && r < lidarR * sqrt(sqrt(rcs / 100));
-        note(s.id, { obs: o.p, sigma: isCued ? sigT : SIG_SEARCH, range: ranged, tele: !!isCued && snrT > 5, truthP: rp, truthV: s.v, lag }, 'ship');
+        note(s.id, { obs: o.p, sigma: isCued ? sigT : SIG_SEARCH, range: ranged, tele: !!isCued && snrT > 5, truthP: rp, truthV: s.v, lag, flux: I / (r * r), by: o.id }, 'ship');
       }
       // missiles: bright while boosting, faint while coasting
       for (const m of w.missiles) {
@@ -145,7 +155,7 @@ export function sensorsTick(w: World, rng: Rng): void {
         if (rng.next() >= detectionProbability(snr) * sensQ) continue;
         const [rp, lag] = retardedPosition(o.p, d.p, d.v);
         const isCued = cued && cued.id === d.id;
-        note(d.id, { obs: o.p, sigma: isCued ? sigT : SIG_SEARCH, range: lidarR > 0 && r < lidarR * 0.5, tele: !!isCued, truthP: rp, truthV: d.v, lag }, 'decoy');
+        note(d.id, { obs: o.p, sigma: isCued ? sigT : SIG_SEARCH, range: lidarR > 0 && r < lidarR * 0.5, tele: !!isCued, truthP: rp, truthV: d.v, lag, flux: d.sig / (r * r), by: o.id }, 'decoy');
       }
     }
     // ESM: enemy lidars are heard far beyond their own range
@@ -176,25 +186,48 @@ function fuse(w: World, rng: Rng, side: 'B' | 'R', obsMap: Map<number, Obs[]>, k
     const kind = kinds.get(id)!;
     const prev = T[String(id)];
     let kf = prev?.kf;
+    const ao = !!w.flags.ao && kind !== 'missile';
     for (const o of used) {
       const d = sub(o.truthP, o.obs), r = norm(d), ux = d[0] / r, uy = d[1] / r;
-      const sigR = o.range ? 5 : 0.5 * r; // passive sensors measure angles only
+      const t = w.t - o.lag;
+      if (ao && !o.range) {
+        // angles only: a noisy direction, placed at the range we already believe (or guess)
+        const sigP = o.sigma * r;
+        const a = atan2(uy, ux) + (rng.normal() * sigP) / r;
+        const mx = cos(a), my = sin(a);
+        if (kf) {
+          // the target lies on the measured line of sight: n . x = n . obs, n across the line
+          const tt = Math.max(kf.t, t);
+          const px = kf.x[0] + kf.x[2] * (tt - kf.t) - o.obs[0], py = kf.x[1] + kf.x[3] * (tt - kf.t) - o.obs[1];
+          const rg = Math.max(1e5, sqrt(px * px + py * py));
+          const nx = -my, ny = mx, sa = o.sigma * rg;
+          kfUpdateScalar(kf, [nx, ny, 0, 0], nx * o.obs[0] + ny * o.obs[1], sa * sa, tt, [px / rg, py / rg]);
+        } else {
+          const rg = o.flux && o.flux > 0 ? sqrt(I_REF_SHIP / o.flux) : 4e7; // brightness range, or a generic guess (ESM)
+          const R = measCov(mx, my, AO_INIT_SIGR * rg, o.sigma * rg);
+          kf = kfInit([o.obs[0] + mx * rg, o.obs[1] + my * rg], R, t, 3e3, 0.4);
+        }
+        continue;
+      }
+      const sigR = o.range ? 5 : 0.5 * r; // classic: passive range with 50% noise
       const sigP = o.sigma * r;
       const R = measCov(ux, uy, sigR, sigP);
       // sample the measurement from the same covariance
       const n1 = rng.normal() * sigR, n2 = rng.normal() * sigP;
       const z: [number, number] = [o.truthP[0] + ux * n1 - uy * n2, o.truthP[1] + uy * n1 + ux * n2];
-      const t = w.t - o.lag;
       if (!kf) kf = kfInit(z, R, t, kind === 'missile' ? 6e3 : 3e3, kind === 'missile' ? 40 : 0.4);
       else kfUpdate(kf, z, R, Math.max(kf.t, t));
     }
     if (!kf) continue;
+    let geo: { rho: number; anc?: Track['anc'] } | null = null;
+    if (ao) geo = rangeGeometry(w, rng, kf, used, prev);
     const err = kfErr(kf);
     const q: 1 | 2 | 3 = kf.n < 3 ? 1 : err <= 5e3 ? 3 : err <= 5e5 ? 2 : 1;
     const first = used[0];
     const r = dist(first.obs, first.truthP);
     const tr: Track = prev ?? { id, kind, q, p: [0, 0, 0], v: [0, 0, 0], err, first: w.t, last: w.t, ident: 'U', cls: '?', teleDwell: 0, bearingOnly: true, seenBy: 0, lag: 0, kf, ell: [err, err, 0] };
     tr.kf = kf;
+    if (w.flags.ao) { tr.flux = first.flux ?? 0; tr.from = [...first.obs] as V3; tr.coast = false; if (geo) { tr.rho = geo.rho; tr.anc = geo.anc; } }
     tr.q = q; tr.err = err; tr.last = w.t; tr.bearingOnly = q === 1; tr.seenBy = used.length; tr.lag = first.lag;
     tr.p = [kf.x[0], kf.x[1], 0]; tr.v = [kf.x[2], kf.x[3], 0];
     tr.ell = kfEllipse(kf);
@@ -202,11 +235,75 @@ function fuse(w: World, rng: Rng, side: 'B' | 'R', obsMap: Map<number, Obs[]>, k
     identify(w, side, tr);
     T[String(id)] = tr;
   }
+  // v0.5: tracks not seen on this look coast on the filter's prediction; the ellipse grows
+  if (w.flags.ao) for (const k of Object.keys(T)) {
+    const tr = T[k];
+    if (obsMap.has(tr.id) || tr.kind === 'missile') continue;
+    kfPredict(tr.kf, w.t);
+    tr.p = [tr.kf.x[0], tr.kf.x[1], 0]; tr.v = [tr.kf.x[2], tr.kf.x[3], 0];
+    tr.err = kfErr(tr.kf); tr.ell = kfEllipse(tr.kf); tr.coast = true;
+    tr.q = tr.err <= 5e3 ? 3 : tr.err <= 5e5 ? 2 : 1;
+    tr.bearingOnly = tr.q === 1;
+  }
   for (const k of Object.keys(T)) {
     const tr = T[k];
     const gone = !entityAlive(w, tr.id);
     if (gone || w.t - tr.last > TRACK_DROP) delete T[k];
   }
+}
+
+/**
+ * v0.5: how much range information the geometry of this look gives, applied to the filter.
+ * Sources: two observers seeing it from different directions (triangulation), the anchor observer
+ * having thrust itself off its coasting path since the track began (parallax), lidar (handled as a
+ * ranged measurement). The filter is then not allowed to be surer of range than that: bearing-only
+ * updates on a linear filter otherwise grow falsely confident as a target crosses the sky.
+ */
+function rangeGeometry(w: World, rng: Rng, kf: KF, used: Obs[], prev: Track | undefined): { rho: number; anc?: Track['anc'] } {
+  const best = used[0];
+  const d = sub(best.truthP, best.obs), r = norm(d), u = [d[0] / r, d[1] / r];
+  let rho = Infinity;
+  if (used.some((o) => o.range)) rho = 5 / r;
+  for (let i = 0; i < used.length; i++) for (let j = i + 1; j < used.length; j++) {
+    const a = unit(sub(used[i].truthP, used[i].obs)), b = unit(sub(used[j].truthP, used[j].obs));
+    const sn = abs(a[0] * b[1] - a[1] * b[0]);
+    if (sn > 0.05) rho = Math.min(rho, (1.4 * Math.max(used[i].sigma, used[j].sigma)) / sn);
+  }
+  // parallax: the anchor observer's displacement from thrust, across the line of sight
+  let anc = prev?.anc;
+  const ancObs = anc ? used.find((o) => o.by === anc!.ship) : undefined;
+  const ancShip = anc ? w.ships.find((s) => s.id === anc!.ship && s.alive) : undefined;
+  if (anc && ancObs && ancShip && ancShip.tdp && ancShip.tdv) {
+    const dt = w.t - anc.t;
+    const dx = ancShip.tdp[0] - anc.tdp[0] - anc.tdv[0] * dt, dy = ancShip.tdp[1] - anc.tdp[1] - anc.tdv[1] * dt;
+    const dperp = abs(dx * u[1] - dy * u[0]);
+    if (dperp > 1) rho = Math.min(rho, (ancObs.sigma * r) / dperp);
+  } else if (!anc || !ancShip || (prev && w.t - prev.last > 600)) {
+    const sh = w.ships.find((s) => s.id === best.by);
+    anc = sh ? { ship: sh.id, t: w.t, tdp: [...(sh.tdp ?? [0, 0, 0])] as V3, tdv: [...(sh.tdv ?? [0, 0, 0])] as V3 } : undefined;
+  }
+  const have = Math.min(prev?.rho ?? AO_INIT_SIGR, rho);
+  // estimated range and line of sight (the filter's, not the truth)
+  const ex = kf.x[0] - best.obs[0], ey = kf.x[1] - best.obs[1], re = Math.max(1e5, sqrt(ex * ex + ey * ey)), ux = ex / re, uy = ey / re;
+  const P = kf.P;
+  const along = P[0] * ux * ux + 2 * P[1] * ux * uy + P[5] * uy * uy;
+  // new geometric range information better than the filter holds: a range measurement of that quality
+  if (rho < Infinity && !used.some((o) => o.range) && (rho * r) * (rho * r) < along) {
+    const sR = rho * r, n1 = rng.normal() * sR;
+    const z: [number, number] = [best.truthP[0] + u[0] * n1, best.truthP[1] + u[1] * n1];
+    // range only: across the line of sight it adds nothing
+    const R = measCov(u[0], u[1], sR, 1e3 * r);
+    const zc: [number, number] = [z[0] + (kf.x[0] - best.truthP[0]) * (u[1] * u[1]) - (kf.x[1] - best.truthP[1]) * u[0] * u[1], z[1] - (kf.x[0] - best.truthP[0]) * u[0] * u[1] + (kf.x[1] - best.truthP[1]) * (u[0] * u[0])];
+    kfUpdate(kf, zc, R, kf.t);
+  }
+  // floor: never surer of range than geometry allows
+  const floor = have * re;
+  const a2 = kf.P[0] * ux * ux + 2 * kf.P[1] * ux * uy + kf.P[5] * uy * uy;
+  if (a2 < floor * floor) {
+    const add2 = floor * floor - a2;
+    kf.P[0] += add2 * ux * ux; kf.P[1] += add2 * ux * uy; kf.P[4] += add2 * ux * uy; kf.P[5] += add2 * uy * uy;
+  }
+  return { rho: have, anc };
 }
 
 function entityAlive(w: World, id: number): boolean {

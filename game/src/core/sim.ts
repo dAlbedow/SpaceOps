@@ -116,6 +116,7 @@ export function step(w: World, maxDt = Infinity): number {
     if (!c.face) c.face = faceDir(w, s);
     actuate(s, c, dt);
     const g = gravity(s.p, w.t);
+    if (w.flags.ao) { s.tdv = add(s.tdv ?? [0, 0, 0], scale(s.accel, dt)); s.tdp = add(s.tdp ?? [0, 0, 0], scale(s.tdv, dt)); }
     s.v = add(s.v, scale(add(g, s.accel), dt));
     s.p = add(s.p, scale(s.v, dt));
     emconTick(w, s, H.log);
