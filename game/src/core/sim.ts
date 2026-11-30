@@ -15,6 +15,7 @@ import { doctrine } from './ai';
 import { gravity } from './bodies';
 import { eventsTick } from './events';
 import { escortObjectives } from './escortRules';
+import { emconDefaults, emconTick, setPosture, DEFAULT_RULES } from './emcon';
 
 export const VERSION = '0.3.0';
 export const DEPOT_RADIUS = 5e6; // m: armed presence within this range controls the depot
@@ -37,7 +38,9 @@ export function makeShip(w: World, design: Design, side: Side, name: string, p: 
     armour, karmour, sub, structure: 10 + der.dryKg / 2e4, structureMax: 10 + der.dryKg / 2e4, radArea: design.radiatorM2,
     weapons: design.weapons.map((d) => ({ def: d, mode: (d.kind === 'flak' || (d.kind === 'laser' && d.role === 'pd') ? 'pd-self' : 'auto') as WeaponState['mode'], cool: 0, target: null, ammo: d.kind === 'missiles' ? d.cells : d.kind === 'laser' ? 0 : d.ammo, dwell: 0, hp: 1 })),
     decoys: design.decoys, order: { type: 'doctrine' }, auto: { type: 'coast' }, phase: '', nextSalvo: 0, nextDecoy: 0, autoDecoy: true, roe: 'tight', role, thrusting: '', accel: [0, 0, 0], tele: null, lastFire: 0, crewLoss: 0,
+    posture: 'quiet', postureBy: 'auto', rules: { ...DEFAULT_RULES }, broken: {}, edgeOn: null, lastStructure: 0,
   };
+  s.lastStructure = s.structure;
   if (design.transponder && side !== 'N') s.transponder = `${design.transponder.split(' ')[0]} ${name}`;
   w.ships.push(s);
   return s;
@@ -115,6 +118,7 @@ export function step(w: World, maxDt = Infinity): number {
     const g = gravity(s.p, w.t);
     s.v = add(s.v, scale(add(g, s.accel), dt));
     s.p = add(s.p, scale(s.v, dt));
+    emconTick(w, s, H.log);
     heatTick(s, dt);
     if (s.lastFire && w.t - s.lastFire > 30) s.lastFire = 0;
   }
@@ -156,6 +160,12 @@ export function step(w: World, maxDt = Infinity): number {
 
 function faceDir(w: World, s: Ship): V3 | undefined {
   if (s.side === 'N') return undefined;
+  // the player's edge-on hold: bow (and radiator edges) toward one track
+  if (s.edgeOn != null) {
+    const tr = w.tracks[s.side as 'B' | 'R'][String(s.edgeOn)];
+    if (tr) return [tr.p[0] - s.p[0], tr.p[1] - s.p[1], 0];
+    s.edgeOn = null;
+  }
   // point the armoured bow at the most urgent threat; coilgun ships point at their target
   const th = inboundMissiles(w, s)[0];
   if (th) return [th.tr.p[0] - s.p[0], th.tr.p[1] - s.p[1], 0];
@@ -259,7 +269,17 @@ export function command(w: World, side: 'B' | 'R', cmd: Command, logIt = true): 
   switch (cmd.c) {
     case 'order': s.order = JSON.parse(JSON.stringify(cmd.order)) as Order; return 'ok';
     case 'roe': s.roe = cmd.roe; return 'ok';
+    case 'posture':
+      if (cmd.posture === 'auto') { s.postureBy = 'auto'; s.broken = {}; return 'ok'; }
+      setPosture(s, cmd.posture, 'player'); return 'ok';
+    case 'rules':
+      if (cmd.missile !== undefined) s.rules.missile = cmd.missile;
+      if (cmd.sink !== undefined) s.rules.sink = cmd.sink;
+      if (cmd.hit !== undefined) s.rules.hit = cmd.hit;
+      return 'ok';
+    case 'edgeOn': s.edgeOn = cmd.track; return 'ok';
     case 'emcon':
+      if (cmd.radiators !== undefined || cmd.lidar !== undefined) { setPosture(s, 'custom', 'player'); }
       if (cmd.radiators !== undefined) s.radiators = cmd.radiators;
       if (cmd.lidar !== undefined) s.lidar = cmd.lidar;
       if (cmd.transponder !== undefined) s.transponder = cmd.transponder ? (s.spoofing ? s.transponder || 'Freighter' : `${s.design.transponder.split(' ')[0]} ${s.name}`) : '';
@@ -330,7 +350,7 @@ export function deserialize(json: string): World {
 
 /** Re-derive class data after loading (designs travel with the save). */
 export function rehydrate(w: World): World {
-  for (const s of w.ships) s.der = derive(s.design, s.side === 'N' ? NEUTRAL_TECH : NAVIES[s.side].tech);
+  for (const s of w.ships) { s.der = derive(s.design, s.side === 'N' ? NEUTRAL_TECH : NAVIES[s.side].tech); emconDefaults(s); }
   return w;
 }
 
