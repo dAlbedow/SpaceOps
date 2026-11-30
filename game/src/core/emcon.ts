@@ -23,6 +23,7 @@ export const POSTURES: Record<Exclude<Posture, 'custom'>, { radiators: boolean; 
 
 export const BREAK_MISSILE_TGO = 120; // s: lidar on when a missile is this close
 export const BREAK_SINK = 0.9;        // fraction: radiators out when the sink is this full
+export const VENT_DONE = 0.3;         // fraction: back to the posture once the sink is down to this
 
 export interface Rules { missile: boolean; sink: boolean; hit: boolean }
 export const DEFAULT_RULES: Rules = { missile: true, sink: true, hit: true };
@@ -40,6 +41,7 @@ export function emconDefaults(s: Ship): void {
 /** Set a posture; clears any broken-silence overrides. */
 export function setPosture(s: Ship, p: Posture, by: 'auto' | 'player'): void {
   s.posture = p; s.postureBy = by; s.broken = {};
+  if (p !== 'custom') { s.radiators = POSTURES[p].radiators; s.lidar = POSTURES[p].lidar && s.design.lidarW > 0; }
   if (p === 'dark' && !s.spoofing) s.transponder = ''; // going dark silences the transponder (it can be switched back on)
 }
 
@@ -53,7 +55,7 @@ export function emconTick(w: World, s: Ship, log: Hooks['log']): void {
     const base = s.posture === 'custom' ? (what === 'lidar' ? s.lidar : s.radiators) : POSTURES[s.posture][what];
     if (base) return; // already emitting that way: nothing to break
     s.broken[key] = w.t;
-    if (s.postureBy === 'player') log(s.side as 'B' | 'R', `${s.name} breaks silence: ${msg}`, 'event');
+    if (s.postureBy === 'player') log(s.side as 'B' | 'R', `${s.name} breaks silence: ${msg}`, key === 'sink' ? 'info' : 'event'); // a routine vent does not stop the turn
   };
   if (s.rules.missile && s.design.lidarW > 0) {
     const th = inboundMissiles(w, s)[0];
@@ -62,6 +64,11 @@ export function emconTick(w: World, s: Ship, log: Hooks['log']): void {
   if (s.rules.sink && sinkFrac >= BREAK_SINK && s.radArea > 0) brk('sink', 'radiators', `heat sink ${(sinkFrac * 100).toFixed(0)}% full, radiators out`);
   if (s.rules.hit && s.design.lidarW > 0 && s.structure < s.lastStructure - 1e-9) brk('hit', 'lidar', 'hit, lidar on');
   s.lastStructure = s.structure;
+  // the sink vent is temporary: once the sink is low again, return to the posture
+  if (s.broken.sink !== undefined && sinkFrac <= VENT_DONE) {
+    delete s.broken.sink;
+    if (s.postureBy === 'player') log(s.side as 'B' | 'R', `${s.name}: heat sink vented to ${(sinkFrac * 100).toFixed(0)}%, back to ${s.posture.toUpperCase()}`, 'info');
+  }
   if (s.posture === 'custom') {
     if (s.broken.missile !== undefined || s.broken.hit !== undefined) s.lidar = s.design.lidarW > 0;
     if (s.broken.sink !== undefined) s.radiators = true;

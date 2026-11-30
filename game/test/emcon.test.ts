@@ -45,8 +45,13 @@ test('sink rule: radiators come out once at 90% and the break is logged', () => 
   step(w); step(w);
   ok(w.log.filter((l) => l.msg.includes('breaks silence')).length === n1, 'fires once');
   ok(postureLabel(s).includes('BROKEN'), postureLabel(s));
+  // the vent closes by itself once the sink is low again
+  s.heat = 0.25 * s.design.sinkJ;
+  step(w);
+  ok(!s.radiators && s.broken.sink === undefined && s.posture === 'dark', 'vented, back to DARK');
+  s.heat = (BREAK_SINK + 0.01) * s.design.sinkJ; step(w);
   command(w, 'B', { c: 'posture', ship: s.id, posture: 'dark' });
-  ok(Object.keys(s.broken).length === 0, 'setting the posture again clears the break');
+  ok(Object.keys(s.broken).length === 0 && !s.radiators, 'setting the posture again clears the break at once');
 });
 
 test('missile and hit rules light the lidar; switched off, they do nothing', () => {
