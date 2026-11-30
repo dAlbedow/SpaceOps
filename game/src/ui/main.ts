@@ -125,135 +125,270 @@ function sampleTrails(): void {
   for (const k in S.tracks) add(S.tracks[k].id, S.tracks[k].p);
 }
 
-// ------------------------------------------------------------ map drawing
+// ------------------------------------------------------------ map drawing (CIC plot)
+const C = {
+  bg: '#010805', grid: 'rgba(70,255,170,0.055)', grid5: 'rgba(70,255,170,0.11)', phos: '#5dffa8', dim: 'rgba(93,255,168,0.45)',
+  amber: '#ffb547', text: 'rgba(190,255,215,0.88)', F: '#5cc8ff', H: '#ff5b4d', S: '#ffd84a', U: '#e9f2c8', N: '#7dff9a', D: '#5b6f68',
+};
+const MONO = '"Share Tech Mono", "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace';
+let mouse: { x: number; y: number } | null = null;
+const idCol = (i: string) => (C as Record<string, string>)[i] ?? C.U;
+
+/** Threat condition for the HUD: RED with missiles inbound, YELLOW with hostiles or suspects tracked. */
+function condition(): ['GREEN' | 'YELLOW' | 'RED', string] {
+  if (!S) return ['GREEN', C.phos];
+  const tr = Object.values(S.tracks);
+  if (tr.some((t) => t.kind === 'missile')) return ['RED', C.H];
+  if (tr.some((t) => t.kind === 'ship' && (t.ident === 'H' || t.ident === 'S'))) return ['YELLOW', C.S];
+  return ['GREEN', C.phos];
+}
+/** Bearing (deg, 000 = toward the Moon in the rotating frame) and range from a to b. */
+function brgRng(a: V3, b: V3): [number, number] {
+  const [ax, ay] = toView(a), [bx, by] = toView(b);
+  let brg = (Math.atan2(by - ay, bx - ax) * 180) / Math.PI;
+  brg = (90 - brg + 360) % 360; // compass-style: 000 up the screen... measured clockwise from up
+  return [brg, hyp(bx - ax, by - ay)];
+}
+
 function draw(): void {
   const c = cv(), g = c.getContext('2d')!;
   const W = c.width / devicePixelRatio, H = c.height / devicePixelRatio;
   g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
-  g.fillStyle = '#04080c'; g.fillRect(0, 0, W, H);
+  const bgG = g.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.7);
+  bgG.addColorStop(0, '#03130c'); bgG.addColorStop(1, C.bg);
+  g.fillStyle = bgG; g.fillRect(0, 0, W, H);
   if (!S) return;
+  placed = [];
   if (view.follow && sel) { const p = selPos(); if (p) { const [x, y] = toView(p); view.cx = x; view.cy = y; } }
   const t = S.t;
-  // sun direction marker
-  g.strokeStyle = 'rgba(255,220,120,.25)'; g.setLineDash([4, 6]);
+  // plotting grid
+  const step = niceScale(90 / view.scale);
+  const x0 = view.cx - W / 2 / view.scale, y0 = view.cy - H / 2 / view.scale;
+  g.lineWidth = 1;
+  for (let k = Math.floor(x0 / step); k * step < x0 + W / view.scale; k++) {
+    const x = W / 2 + (k * step - view.cx) * view.scale;
+    g.strokeStyle = k % 5 === 0 ? C.grid5 : C.grid; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke();
+  }
+  for (let k = Math.floor(y0 / step); k * step < y0 + H / view.scale; k++) {
+    const y = H / 2 - (k * step - view.cy) * view.scale;
+    g.strokeStyle = k % 5 === 0 ? C.grid5 : C.grid; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke();
+  }
+  g.font = `11px ${MONO}`;
   const [ex, ey] = scr([0, 0, 0]);
-  const sd = toView([SUN_DIR[0] * 1e9, SUN_DIR[1] * 1e9, 0]);
-  g.beginPath(); g.moveTo(ex, ey); g.lineTo(ex + sd[0] * view.scale, ey - sd[1] * view.scale); g.stroke(); g.setLineDash([]);
-  // GEO ring
-  g.strokeStyle = 'rgba(127,227,255,.18)'; g.setLineDash([3, 5]);
-  g.beginPath(); g.arc(ex, ey, R_GEO * view.scale, 0, Math.PI * 2); g.stroke(); g.setLineDash([]);
-  // Moon orbit
-  g.strokeStyle = 'rgba(200,200,210,.10)';
-  g.beginPath(); g.arc(ex, ey, 3.844e8 * view.scale, 0, Math.PI * 2); g.stroke();
-  // bodies
-  disk(g, [0, 0, 0], R_EARTH, '#2d6fb0', 'Earth');
-  disk(g, moonPos(t), R_MOON, '#8d8f95', 'Moon');
+  // GEO ring and the Moon's orbit
+  g.strokeStyle = 'rgba(93,255,168,0.16)'; g.setLineDash([2, 6]);
+  g.beginPath(); g.arc(ex, ey, R_GEO * view.scale, 0, Math.PI * 2); g.stroke();
+  g.beginPath(); g.arc(ex, ey, 3.844e8 * view.scale, 0, Math.PI * 2); g.stroke(); g.setLineDash([]);
+  // Sun bearing
+  const sd = toView([SUN_DIR[0], SUN_DIR[1], 0]);
+  g.strokeStyle = 'rgba(255,200,90,.22)'; g.setLineDash([8, 8]); g.beginPath(); g.moveTo(ex, ey); g.lineTo(ex + sd[0] * 3000, ey - sd[1] * 3000); g.stroke(); g.setLineDash([]);
+  // bodies, drawn as plotted outlines
+  body(g, [0, 0, 0], R_EARTH, 'rgba(92,200,255,', 'EARTH');
+  body(g, moonPos(t), R_MOON, 'rgba(200,220,210,', 'MOON');
+  // occultation shadow of the Moon from the selected own ship
+  const ss = selShip();
+  if (ss) shadowCone(g, ss.p, moonPos(t), R_MOON);
   // Lagrange points
   for (const k of ['L1', 'L2', 'L3', 'L4', 'L5'] as LPoint[]) {
     const [x, y] = scr(lpoint(k, t)[0]);
-    g.strokeStyle = 'rgba(244,207,74,.6)'; g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x + 5, y); g.lineTo(x, y + 5); g.lineTo(x - 5, y); g.closePath(); g.stroke();
-    g.fillStyle = 'rgba(244,207,74,.8)'; g.font = '11px system-ui'; g.fillText(k, x + 7, y - 6);
+    g.strokeStyle = 'rgba(255,181,71,.65)'; g.beginPath(); g.moveTo(x - 5, y); g.lineTo(x + 5, y); g.moveTo(x, y - 5); g.lineTo(x, y + 5); g.stroke();
+    g.fillStyle = 'rgba(255,181,71,.8)'; g.fillText(k, x + 6, y - 6);
   }
   // structures
   for (const st of S.structs) {
     const [x, y] = scr(st.p);
-    g.fillStyle = st.noStrike ? '#8be38f' : st.side === 'B' ? NAVIES.B.color : st.side === 'R' ? NAVIES.R.color : '#ccc';
-    g.fillRect(x - 4, y - 4, 8, 8);
-    if (sel?.kind === 'struct' && sel.id === st.id) { g.strokeStyle = '#fff'; g.strokeRect(x - 7, y - 7, 14, 14); }
-    if (view.labels) { g.fillStyle = 'rgba(216,230,236,.8)'; g.font = '11px system-ui'; g.fillText(st.name + (st.noStrike ? ' · no-strike' : ''), x + 8, y + 12); }
-    if (st.kind === 'depot') { g.strokeStyle = 'rgba(127,227,255,.25)'; g.setLineDash([2, 4]); g.beginPath(); g.arc(x, y, 5e6 * view.scale, 0, Math.PI * 2); g.stroke(); g.setLineDash([]); }
+    const col = st.noStrike ? C.N : st.side === 'B' ? C.F : st.side === 'R' ? C.H : C.U;
+    g.strokeStyle = col; g.strokeRect(x - 5, y - 5, 10, 10); g.fillStyle = col; g.fillRect(x - 1.5, y - 1.5, 3, 3);
+    if (sel?.kind === 'struct' && sel.id === st.id) brackets(g, x, y, 11, '#fff');
+    if (view.labels) { g.fillStyle = col; g.fillText(st.name.toUpperCase() + (st.noStrike ? '  [NO-STRIKE]' : ''), x + 9, y + 13); }
+    if (st.kind === 'depot') { g.strokeStyle = 'rgba(92,200,255,.22)'; g.setLineDash([2, 5]); g.beginPath(); g.arc(x, y, 5e6 * view.scale, 0, Math.PI * 2); g.stroke(); g.setLineDash([]); }
   }
+  // range rings, bearing scale and sweep around the selected own ship
+  if (ss) rangeRings(g, ss, W, H);
   // trails
   if (view.traj) {
     for (const [id, tr] of trails) {
       const own = S.ships.find((s) => s.id === id);
       const trk = S.tracks[String(id)];
       if (!own && !trk) continue;
-      g.strokeStyle = own ? 'rgba(90,169,255,.35)' : 'rgba(255,140,120,.28)';
-      g.beginPath();
+      g.strokeStyle = own ? 'rgba(92,200,255,.28)' : trk && trk.ident === 'H' ? 'rgba(255,91,77,.25)' : 'rgba(233,242,200,.14)';
+      g.setLineDash([1, 3]); g.beginPath();
       tr.forEach((q, i) => { const [x, y] = scr(q.p, view.rot ? q.t : t); i ? g.lineTo(x, y) : g.moveTo(x, y); });
-      g.stroke();
+      g.stroke(); g.setLineDash([]);
     }
   }
-  // selected ship: predicted coast path, laser kill zone, plan preview
-  const ss = selShip();
+  // selected ship: predicted coast, weapon envelopes, plan preview
   if (ss) {
     if (view.traj) predicted(g, ss);
     if (view.zones) {
       const [x, y] = scr(ss.p);
-      if (ss.der.laserKillZone > 0) { g.strokeStyle = 'rgba(127,227,255,.35)'; g.beginPath(); g.arc(x, y, ss.der.laserKillZone * view.scale, 0, Math.PI * 2); g.stroke(); label(g, x + ss.der.laserKillZone * view.scale * 0.71, y - ss.der.laserKillZone * view.scale * 0.71, 'laser kill zone (Lance)'); }
-      const cg = ss.weapons.find((w) => w.def.kind === 'coilgun');
-      if (cg) { g.strokeStyle = 'rgba(244,207,74,.3)'; g.beginPath(); g.arc(x, y, 2.5e6 * view.scale, 0, Math.PI * 2); g.stroke(); }
+      if (ss.der.laserKillZone > 0) { g.strokeStyle = 'rgba(92,200,255,.35)'; g.setLineDash([6, 3]); g.beginPath(); g.arc(x, y, ss.der.laserKillZone * view.scale, 0, Math.PI * 2); g.stroke(); g.setLineDash([]); label(g, x + ss.der.laserKillZone * view.scale * 0.71 + 4, y - ss.der.laserKillZone * view.scale * 0.71, 'LASER KILL ZONE'); }
+      if (ss.weapons.some((w) => w.def.kind === 'coilgun')) { g.strokeStyle = 'rgba(255,181,71,.3)'; g.setLineDash([3, 5]); g.beginPath(); g.arc(x, y, 2.5e6 * view.scale, 0, Math.PI * 2); g.stroke(); g.setLineDash([]); }
     }
     if (planPath.length) {
-      g.strokeStyle = 'rgba(126,224,138,.8)'; g.setLineDash([6, 4]); g.beginPath();
+      g.strokeStyle = 'rgba(125,255,154,.85)'; g.setLineDash([6, 4]); g.beginPath();
       planPath.forEach((p, i) => { const tt = t + (i / (planPath.length - 1)) * (planHours() * 3600); const [x, y] = scr(p, view.rot ? tt : t); i ? g.lineTo(x, y) : g.moveTo(x, y); });
       g.stroke(); g.setLineDash([]);
     }
   }
   drawNode(g);
   // tracks
+  const ref = ss?.p;
   for (const k in S.tracks) {
     const tr = S.tracks[k];
     const [x, y] = scr(tr.p);
-    const col = IDC[tr.ident] ?? '#ccc';
-    g.strokeStyle = col; g.fillStyle = col;
+    const col = idCol(tr.ident);
+    g.strokeStyle = col; g.fillStyle = col; g.lineWidth = 1.2;
     if (view.err && tr.err * view.scale > 3) {
-      // 1-sigma Kalman error ellipse: long along the line of sight for passive-only tracks
       const [ea, eb, th] = tr.ell ?? [tr.err, tr.err, 0];
       const rotA = th + (view.rot ? -moonAngle(t) : 0);
-      g.globalAlpha = 0.3; g.beginPath(); g.ellipse(x, y, Math.max(1, ea * view.scale), Math.max(1, eb * view.scale), -rotA, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1;
+      g.globalAlpha = 0.35; g.setLineDash([2, 3]); g.beginPath(); g.ellipse(x, y, Math.max(1, ea * view.scale), Math.max(1, eb * view.scale), -rotA, 0, Math.PI * 2); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
     }
-    if (tr.kind === 'missile') { g.beginPath(); g.moveTo(x, y - 3); g.lineTo(x + 3, y + 3); g.lineTo(x - 3, y + 3); g.closePath(); g.fill(); continue; }
-    g.beginPath(); g.moveTo(x, y - 6); g.lineTo(x + 6, y); g.lineTo(x, y + 6); g.lineTo(x - 6, y); g.closePath(); tr.bearingOnly ? g.stroke() : g.fill();
-    // velocity leader: one hour of motion (relative to the view frame)
-    const [x2, y2] = scr([tr.p[0] + tr.v[0] * 3600, tr.p[1] + tr.v[1] * 3600, 0], t + 3600);
-    g.globalAlpha = 0.5; g.beginPath(); g.moveTo(x, y); g.lineTo(x2, y2); g.stroke(); g.globalAlpha = 1;
-    if (sel?.kind === 'track' && sel.id === tr.id) { g.strokeStyle = '#fff'; g.beginPath(); g.arc(x, y, 10, 0, Math.PI * 2); g.stroke(); }
-    if (view.labels) { g.fillStyle = col; g.font = '11px system-ui'; g.fillText(`T${tr.id} ${tr.cls}`, x + 8, y + 4); }
+    // velocity leader: ten minutes of relative motion, at least 12 px
+    const [vx, vy] = scr([tr.p[0] + tr.v[0] * 600, tr.p[1] + tr.v[1] * 600, 0], t + 600);
+    let lx = vx - x, ly = vy - y; const ll = hyp(lx, ly) || 1; if (ll < 12) { lx *= 12 / ll; ly *= 12 / ll; }
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + lx, y + ly); g.stroke();
+    symbol(g, x, y, tr.kind === 'missile' ? 'missile' : tr.kind === 'decoy' && tr.ident === 'D' ? 'decoy' : tr.ident, tr.q === 3);
+    if (sel?.kind === 'track' && sel.id === tr.id || lastTrackSel === tr.id) brackets(g, x, y, 11, '#fff');
+    if (view.labels && tr.kind !== 'missile') {
+      const [, rng] = ref ? brgRng(ref, tr.p) : [0, 0];
+      const cl = ref && ss ? -(((tr.v[0] - ss.v[0]) * (tr.p[0] - ss.p[0]) + (tr.v[1] - ss.v[1]) * (tr.p[1] - ss.p[1])) / (dist(tr.p, ss.p) || 1)) : 0;
+      dataBlock(g, x, y, col, [`T${String(tr.id).padStart(2, '0')} ${tr.cls.toUpperCase()}`, ref ? `R${fDs(rng)} V${cl >= 0 ? '+' : ''}${(cl / 1000).toFixed(1)} Q${tr.q}` : `Q${tr.q}`]);
+    }
   }
   // own missiles and decoys
-  for (const m of S.missiles) { const [x, y] = scr(m.p); g.fillStyle = m.dummy ? '#557' : '#7fe3ff'; g.fillRect(x - 1.5, y - 1.5, 3, 3); }
-  for (const d of S.decoys) { const [x, y] = scr(d.p); g.strokeStyle = '#557'; g.strokeRect(x - 2, y - 2, 4, 4); }
-  // own ships
+  for (const m of S.missiles) { const [x, y] = scr(m.p); g.fillStyle = m.dummy ? 'rgba(92,200,255,.35)' : C.F; g.fillRect(x - 1.5, y - 1.5, 3, 3); }
+  for (const d of S.decoys) { const [x, y] = scr(d.p); g.strokeStyle = 'rgba(92,200,255,.4)'; g.beginPath(); g.moveTo(x - 3, y - 3); g.lineTo(x + 3, y + 3); g.moveTo(x + 3, y - 3); g.lineTo(x - 3, y + 3); g.stroke(); }
+  // own ships: friendly symbol, heading tick, plume
   for (const s of S.ships) {
     if (!s.alive) continue;
     const [x, y] = scr(s.p);
     const h = s.heading - (view.rot ? moonAngle(t) : 0);
-    const col = NAVIES[S.player].color;
     g.save(); g.translate(x, y); g.rotate(-h);
-    if (s.thrusting) { g.fillStyle = s.thrusting === 'kick' ? '#ffb347' : 'rgba(180,210,255,.8)'; g.beginPath(); g.moveTo(-6, -2); g.lineTo(s.thrusting === 'kick' ? -18 : -13, 0); g.lineTo(-6, 2); g.fill(); }
-    g.fillStyle = col; g.strokeStyle = '#04080c';
-    g.beginPath(); g.moveTo(8, 0); g.lineTo(-6, -5); g.lineTo(-3, 0); g.lineTo(-6, 5); g.closePath(); g.fill(); g.stroke();
-    if (s.radiators) { g.strokeStyle = 'rgba(255,140,90,.7)'; g.beginPath(); g.moveTo(-2, -7); g.lineTo(-2, -12); g.moveTo(-2, 7); g.lineTo(-2, 12); g.stroke(); }
+    if (s.thrusting) { const f = 0.7 + 0.3 * Math.sin(performance.now() / 60); g.strokeStyle = s.thrusting === 'kick' ? `rgba(255,181,71,${f})` : `rgba(160,220,255,${f})`; g.lineWidth = 2; g.beginPath(); g.moveTo(-8, 0); g.lineTo(s.thrusting === 'kick' ? -22 : -16, 0); g.stroke(); g.lineWidth = 1; }
+    g.strokeStyle = C.F; g.beginPath(); g.moveTo(7, 0); g.lineTo(16, 0); g.stroke(); // bow
     g.restore();
-    if (sel?.kind === 'ship' && sel.id === s.id) { g.strokeStyle = '#fff'; g.beginPath(); g.arc(x, y, 12, 0, Math.PI * 2); g.stroke(); }
-    if (view.labels) { g.fillStyle = 'rgba(216,230,236,.9)'; g.font = '11px system-ui'; g.fillText(s.name, x + 10, y - 8); }
+    symbol(g, x, y, 'F', true);
+    if (s.radiators) { g.strokeStyle = 'rgba(255,140,90,.55)'; g.beginPath(); g.arc(x, y, 10, -0.5, 0.5); g.stroke(); g.beginPath(); g.arc(x, y, 10, Math.PI - 0.5, Math.PI + 0.5); g.stroke(); }
+    if (sel?.kind === 'ship' && sel.id === s.id || lastShipSel === s.id) brackets(g, x, y, 13, '#fff');
+    if (view.labels) dataBlock(g, x, y, C.F, [s.name.toUpperCase(), s.order.type === 'doctrine' ? (s.phase || s.role).toUpperCase() : s.order.type.toUpperCase()]);
   }
   // ruler
   if (ruler) {
     const [ax, ay] = scr(ruler.a), [bx, by] = scr(ruler.b);
-    g.strokeStyle = '#f4cf4a'; g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by); g.stroke();
+    g.strokeStyle = C.amber; g.setLineDash([4, 3]); g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by); g.stroke(); g.setLineDash([]);
     const d = dist(ruler.a, ruler.b);
-    label(g, (ax + bx) / 2 + 6, (ay + by) / 2 - 6, `${fD(d)} · light ${(d / 299792458).toFixed(2)} s`);
+    label(g, (ax + bx) / 2 + 6, (ay + by) / 2 - 6, `${fD(d)} · LIGHT ${(d / 299792458).toFixed(2)} s`, C.amber);
   }
-  // scale bar
-  const km = niceScale(120 / view.scale);
-  g.strokeStyle = '#8aa3ae'; g.beginPath(); g.moveTo(16, H - 18); g.lineTo(16 + km * view.scale, H - 18); g.stroke();
-  g.fillStyle = '#8aa3ae'; g.font = '11px system-ui'; g.fillText(fD(km) + (view.rot ? ' · rotating frame (Earth–Moon line fixed)' : ' · inertial frame'), 16, H - 24);
+  hud(g, W, H, ss);
 }
+
+function fDs(m: number): string { return m >= 1e9 ? (m / 1e9).toFixed(1) + 'G' : m >= 1e6 ? Math.round(m / 1e3).toLocaleString('en-US') : (m / 1e3).toFixed(1); }
+
+/** Plot symbols (NTDS-like): friendly circle, hostile diamond, unknown and suspect squares, neutral square. */
+function symbol(g: CanvasRenderingContext2D, x: number, y: number, kind: string, solidDot: boolean): void {
+  const col = kind === 'missile' ? C.H : kind === 'decoy' ? C.D : idCol(kind);
+  g.strokeStyle = col; g.fillStyle = col; g.lineWidth = 1.4;
+  g.beginPath();
+  if (kind === 'F') g.arc(x, y, 6, 0, Math.PI * 2);
+  else if (kind === 'H') { g.moveTo(x, y - 7); g.lineTo(x + 7, y); g.lineTo(x, y + 7); g.lineTo(x - 7, y); g.closePath(); }
+  else if (kind === 'missile') { g.moveTo(x - 4, y - 4); g.lineTo(x, y + 3); g.lineTo(x + 4, y - 4); }
+  else if (kind === 'decoy') { g.moveTo(x - 3, y - 3); g.lineTo(x + 3, y + 3); g.moveTo(x + 3, y - 3); g.lineTo(x - 3, y + 3); }
+  else if (kind === 'U') { g.setLineDash([2, 2]); g.rect(x - 6, y - 6, 12, 12); }
+  else g.rect(x - 6, y - 6, 12, 12);
+  g.stroke(); g.setLineDash([]);
+  if (solidDot && kind !== 'missile' && kind !== 'decoy') { g.beginPath(); g.arc(x, y, 1.6, 0, Math.PI * 2); g.fill(); }
+  g.lineWidth = 1;
+}
+function brackets(g: CanvasRenderingContext2D, x: number, y: number, r: number, col: string): void {
+  g.strokeStyle = col; g.lineWidth = 1.2;
+  for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { g.beginPath(); g.moveTo(x + sx * r, y + sy * (r - 4)); g.lineTo(x + sx * r, y + sy * r); g.lineTo(x + sx * (r - 4), y + sy * r); g.stroke(); }
+  g.lineWidth = 1;
+}
+/** Data blocks are placed in the first free quadrant around the symbol (simple declutter). */
+let placed: [number, number, number, number][] = [];
+function dataBlock(g: CanvasRenderingContext2D, x: number, y: number, col: string, lines: string[]): void {
+  g.font = `11px ${MONO}`;
+  const w = Math.max(...lines.map((l) => g.measureText(l).width)), h = lines.length * 12;
+  const spots: [number, number, number, number][] = [[15, -14 - 9, 1, -1], [15, 14, 1, 1], [-15 - w, -14 - 9, -1, -1], [-15 - w, 14, -1, 1], [15, -14 - 9 - h - 4, 1, -1], [15, 14 + h + 4, 1, 1]];
+  const hit = (r: [number, number, number, number]) => placed.reduce((a, q) => a + Math.max(0, Math.min(r[0] + r[2], q[0] + q[2]) - Math.max(r[0], q[0])) * Math.max(0, Math.min(r[1] + r[3], q[1] + q[3]) - Math.max(r[1], q[1])), 0);
+  let best = spots[0], bestHit = Infinity;
+  for (const sp of spots) { const r: [number, number, number, number] = [x + sp[0], y + sp[1], w, h]; const hh = hit(r); if (hh < bestHit) { bestHit = hh; best = sp; } if (hh === 0) break; }
+  const bx = x + best[0], by = y + best[1];
+  placed.push([bx, by, w, h]);
+  g.strokeStyle = col; g.globalAlpha = 0.6; g.beginPath(); g.moveTo(x + best[2] * 7, y + best[3] * 7); g.lineTo(best[2] > 0 ? bx - 2 : bx + w + 2, best[3] < 0 ? by + h - 2 : by + 2); g.stroke(); g.globalAlpha = 1;
+  g.fillStyle = col;
+  lines.forEach((l, i) => g.fillText(l, bx, by + 9 + i * 12));
+}
+function label(g: CanvasRenderingContext2D, x: number, y: number, s: string, col = C.text) { g.fillStyle = col; g.font = `11px ${MONO}`; g.fillText(s, x, y); }
 function niceScale(m: number): number { const p = Math.pow(10, Math.floor(Math.log10(m))); const r = m / p; return (r < 2 ? 1 : r < 5 ? 2 : 5) * p; }
-function disk(g: CanvasRenderingContext2D, p: V3, r: number, col: string, name: string) {
+function body(g: CanvasRenderingContext2D, p: V3, r: number, rgba: string, name: string): void {
   const [x, y] = scr(p);
-  g.fillStyle = col; g.beginPath(); g.arc(x, y, Math.max(3, r * view.scale), 0, Math.PI * 2); g.fill();
-  if (view.labels) { g.fillStyle = '#d8e6ec'; g.font = '12px system-ui'; g.fillText(name, x + Math.max(5, r * view.scale) + 4, y + 4); }
+  const R = Math.max(3, r * view.scale);
+  g.fillStyle = rgba + '0.08)'; g.beginPath(); g.arc(x, y, R, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = rgba + '0.75)'; g.lineWidth = 1.4; g.stroke(); g.lineWidth = 1;
+  if (R > 14) { g.save(); g.beginPath(); g.arc(x, y, R, 0, Math.PI * 2); g.clip(); g.strokeStyle = rgba + '0.12)'; for (let k = -R; k < R; k += 6) { g.beginPath(); g.moveTo(x - R, y + k); g.lineTo(x + R, y + k + R * 0.6); g.stroke(); } g.restore(); }
+  if (view.labels) label(g, x + R + 5, y + 4, name, rgba + '0.9)');
 }
-function label(g: CanvasRenderingContext2D, x: number, y: number, s: string) { g.fillStyle = 'rgba(216,230,236,.85)'; g.font = '11px system-ui'; g.fillText(s, x, y); }
+/** The Moon hides everything inside this cone as seen from the ship. */
+function shadowCone(g: CanvasRenderingContext2D, from: V3, c: V3, r: number): void {
+  const [fx, fy] = scr(from), [cx, cy] = scr(c);
+  const d = hyp(cx - fx, cy - fy), R = r * view.scale;
+  if (d <= R + 2) return;
+  const base = Math.atan2(cy - fy, cx - fx), half = Math.asin(R / d), L = 4000;
+  g.fillStyle = 'rgba(0,0,0,.35)'; g.strokeStyle = 'rgba(200,220,210,.18)';
+  g.beginPath();
+  const tl = (a: number) => [fx + Math.cos(a) * d * Math.cos(half), fy + Math.sin(a) * d * Math.cos(half)];
+  const [ax, ay] = tl(base - half), [bx, by] = tl(base + half);
+  g.moveTo(ax, ay); g.lineTo(fx + Math.cos(base - half) * L, fy + Math.sin(base - half) * L); g.lineTo(fx + Math.cos(base + half) * L, fy + Math.sin(base + half) * L); g.lineTo(bx, by); g.closePath();
+  g.fill(); g.stroke();
+}
+function rangeRings(g: CanvasRenderingContext2D, s: Ship, W: number, H: number): void {
+  const [x, y] = scr(s.p);
+  const maxPx = Math.min(W, H) * 0.42;
+  const unit = niceScale(maxPx / 4 / view.scale);
+  g.strokeStyle = 'rgba(93,255,168,.22)'; g.fillStyle = 'rgba(93,255,168,.55)'; g.font = `10px ${MONO}`;
+  for (let k = 1; k <= 4; k++) { const r = k * unit * view.scale; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke(); g.fillText(fDs(k * unit) + ' km', x + 3, y - r - 3); }
+  const R = 4 * unit * view.scale;
+  for (let d = 0; d < 360; d += 10) {
+    const a = ((90 - d) * Math.PI) / 180, l = d % 30 === 0 ? 9 : 4;
+    g.beginPath(); g.moveTo(x + Math.cos(a) * R, y - Math.sin(a) * R); g.lineTo(x + Math.cos(a) * (R + l), y - Math.sin(a) * (R + l)); g.stroke();
+    if (d % 30 === 0) g.fillText(String(d).padStart(3, '0'), x + Math.cos(a) * (R + 13) - 9, y - Math.sin(a) * (R + 13) + 4);
+  }
+  // sensor sweep
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const a = ((performance.now() / 4000) % 1) * Math.PI * 2;
+    const grd = g.createLinearGradient(x, y, x + Math.cos(a) * R, y + Math.sin(a) * R);
+    grd.addColorStop(0, 'rgba(93,255,168,.0)'); grd.addColorStop(1, 'rgba(93,255,168,.16)');
+    g.fillStyle = 'rgba(93,255,168,.05)';
+    g.beginPath(); g.moveTo(x, y); g.arc(x, y, R, a - 0.35, a); g.closePath(); g.fill();
+    g.strokeStyle = grd; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * R, y + Math.sin(a) * R); g.stroke();
+  }
+}
+function hud(g: CanvasRenderingContext2D, W: number, H: number, ss: Ship | undefined): void {
+  const [cond, col] = condition();
+  g.font = `12px ${MONO}`;
+  const line1 = `CIC // ${NAVIES[S!.player].short.toUpperCase()} // ${fT(S!.t)} // ${S!.advanceTo != null ? 'TURN' : S!.speed > 0 ? S!.speed + 'X' : 'HOLD'}`;
+  const tw = g.measureText(line1).width;
+  g.fillStyle = 'rgba(1,10,6,.75)'; g.fillRect(W - tw - 150, 8, tw + 140, 22);
+  g.strokeStyle = 'rgba(93,255,168,.35)'; g.strokeRect(W - tw - 150, 8, tw + 140, 22);
+  g.fillStyle = C.phos; g.fillText(line1, W - tw - 142, 24);
+  g.fillStyle = col; g.fillRect(W - 112, 12, 100, 14); g.fillStyle = '#010805'; g.fillText(`COND ${cond}`, W - 104, 24);
+  // cursor readout relative to the selected ship
+  if (mouse && ss) {
+    const p = unscr(mouse.x, mouse.y);
+    const [b, r] = brgRng(ss.p, p);
+    g.textAlign = 'right'; label(g, W - 16, H - 12, `CURSOR  BRG ${String(Math.round(b)).padStart(3, '0')}  RNG ${fDs(r)} km`, C.amber); g.textAlign = 'left';
+  }
+  const km = niceScale(120 / view.scale), L = km * view.scale, X = W - 16 - L, Y = H - 36;
+  g.strokeStyle = C.dim; g.beginPath(); g.moveTo(X, Y); g.lineTo(X + L, Y); g.moveTo(X, Y - 4); g.lineTo(X, Y + 4); g.moveTo(X + L, Y - 4); g.lineTo(X + L, Y + 4); g.stroke();
+  g.textAlign = 'right'; label(g, W - 16, Y - 8, `${fD(km).toUpperCase()}  ·  ${view.rot ? 'ROTATING FRAME · BRG 000 = UP' : 'INERTIAL FRAME'}`, C.dim); g.textAlign = 'left';
+}
 
 /** Coast prediction for the selected ship (display only). */
 function predicted(g: CanvasRenderingContext2D, s: Ship) {
   let p: V3 = [...s.p] as V3, v: V3 = [...s.v] as V3, t = S!.t;
-  g.strokeStyle = 'rgba(127,227,255,.55)'; g.setLineDash([2, 3]); g.beginPath();
+  g.strokeStyle = 'rgba(92,200,255,.55)'; g.setLineDash([2, 3]); g.beginPath();
   let [x0, y0] = scr(p, t); g.moveTo(x0, y0);
   for (let i = 0; i < 120; i++) {
     const h = 180;
@@ -355,7 +490,7 @@ function selPos(): V3 | undefined {
 }
 
 // ------------------------------------------------------------ side bar panes
-const TABS: [string, string, string][] = [['ship', 'Ship', 'U'], ['plan', 'Plan', 'P'], ['fleet', 'Fleet', 'F'], ['cont', 'Contacts', 'N'], ['wpn', 'Fire', 'M'], ['design', 'Design', 'D'], ['obj', 'Objectives', 'O']];
+const TABS: [string, string, string][] = [['ship', 'Ship', 'U'], ['plan', 'Plan', 'P'], ['fleet', 'Fleet', 'F'], ['cont', 'Threats', 'K'], ['wpn', 'Engage', 'E'], ['design', 'Design', 'D'], ['obj', 'Objectives', 'O']];
 
 function renderPane(force = false): void {
   if (!S) return;
@@ -372,6 +507,7 @@ function renderPane(force = false): void {
   else { el.innerHTML = html; el.dataset.cls = designCls; el.dataset.ship = `${lastShipSel}/${lastTrackSel}`; }
   $('#b-log').innerHTML = logHTML();
   const tut = $('#tut'); const th = tutHTML(); tut.innerHTML = th; tut.style.display = th ? 'block' : 'none';
+  const hk = $('#hook'); const hh = hookHTML(); hk.innerHTML = hh; hk.style.display = hh ? 'block' : 'none';
   $('#clock').textContent = fT(S.t);
   $('#phase').textContent = S.over ? 'ENDED' : S.advanceTo != null ? 'TURN → ' + fT(S.advanceTo).slice(2) : S.speed > 0 ? 'RUNNING' : 'PAUSED';
   document.querySelectorAll<HTMLButtonElement>('#spd button').forEach((b) => b.classList.toggle('on', Number(b.dataset.s) === S!.speed));
@@ -495,27 +631,89 @@ function fleetHTML(): string {
   return `<h3>Fleet — ${esc(NAVIES[S.player].short)} (${esc(NAVIES[S.player].doctrine)})</h3><table><tr><th>Ship</th><th>Class</th><th>Doing</th><th>Hull</th><th></th></tr>${rows}</table><p class="sub">🔥 burning (bright) · ❄ radiators retracted (running cold) · ◉ lidar on (heard by ESM)</p>`;
 }
 
+interface Threat { tr: Track; grp: number; r: number; closing: number; tca: number; dca: number; who: string }
+/** Every contact with its relation to the nearest ship we care about (own ships, and the tutorial's tanker). */
+function threats(): Threat[] {
+  if (!S) return [];
+  const own = S.ships.filter((s) => s.alive);
+  const prot = S.scenario === 'escort' && S.flags.marigold ? S.tracks[String(S.flags.marigold)] : undefined;
+  const refs: { name: string; p: V3; v: V3 }[] = own.map((s) => ({ name: s.name, p: s.p, v: s.v }));
+  if (prot) refs.push({ name: 'Marigold', p: prot.p, v: prot.v });
+  const out: Threat[] = [];
+  for (const tr of Object.values(S.tracks)) {
+    if (S.scenario === 'escort' && tr.id === S.flags.marigold) continue;
+    let best: Threat | null = null;
+    for (const o of refs) {
+      const rp: V3 = [tr.p[0] - o.p[0], tr.p[1] - o.p[1], 0], rv: V3 = [tr.v[0] - o.v[0], tr.v[1] - o.v[1], 0];
+      const r = hyp(rp[0], rp[1]);
+      const [tca, dca] = closestApproach(rp, rv);
+      const closing = -(rp[0] * rv[0] + rp[1] * rv[1]) / (r || 1);
+      const score = tca > 0 ? dca : r;
+      if (!best || score < (best.tca > 0 ? best.dca : best.r)) best = { tr, grp: 0, r, closing, tca, dca, who: o.name };
+    }
+    if (!best) continue;
+    best.grp = tr.kind === 'missile' ? 0 : tr.ident === 'H' ? 1 : tr.ident === 'S' || tr.ident === 'U' ? 2 : tr.ident === 'N' ? 3 : 4;
+    out.push(best);
+  }
+  out.sort((a, b) => a.grp - b.grp || (a.grp === 0 ? a.tca - b.tca : a.r - b.r));
+  return out;
+}
+const SYM: Record<string, string> = { H: '◆', S: '■', U: '□', N: '■', D: '✕', F: '●' };
+const fHM = (s: number) => { s = Math.max(0, s); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h ? `${h}h${String(m).padStart(2, '0')}` : `${m}m${String(Math.floor(s % 60)).padStart(2, '0')}s`; };
+function trackActions(tr: Track): string {
+  const canFire = tr.kind === 'ship' && tr.ident !== 'N';
+  return `<div class="acts">${tr.kind === 'ship' && tr.teleDwell < 120 && tr.ident !== 'N' ? `<button data-act="teleOn" data-arg="${tr.id}" title="T: point the telescope of your ship at it">Telescope</button>` : ''}
+    ${canFire ? `<button data-act="engageOn" data-arg="${tr.id}" title="E: plan fire on it">Engage</button><button data-act="interceptOn" data-arg="${tr.id}" title="I: intercept options">Intercept</button>` : ''}
+    <button data-act="centerOn" data-arg="${tr.id}">Center</button></div>`;
+}
+function threatCard(x: Threat, open: boolean): string {
+  const tr = x.tr, col = idCol(tr.ident);
+  const cpa = x.tca > 0 && x.tca < 48 * 3600 ? `CPA ${fD(x.dca)} to ${esc(x.who)} in ${fHM(x.tca)}` : `opening from ${esc(x.who)}`;
+  return `<div class="tc ${lastTrackSel === tr.id ? 'sel' : ''}" style="--c:${col}" data-act="selTrack" data-arg="${tr.id}">
+    <div class="t1"><b>${SYM[tr.ident] ?? '□'} T${String(tr.id).padStart(2, '0')} ${esc(tr.cls.toUpperCase())}</b><span class="chip" style="color:${col}">${identLabel(tr.ident).toUpperCase()}</span><span class="rng">${fD(x.r)}</span></div>
+    <div class="t2">${x.closing >= 0 ? 'CLOSING' : 'OPENING'} ${fV(Math.abs(x.closing))} · ${cpa}</div>
+    <div class="t2">Q${tr.q} ±${fD(tr.err)} · ${tr.seenBy} SENSOR${tr.seenBy === 1 ? '' : 'S'} · LAG ${tr.lag.toFixed(2)} s${tr.teleDwell >= 120 ? ' · INSPECTED' : tr.teleDwell > 0 ? ` · TELESCOPE ${Math.round(tr.teleDwell)}/120 s` : ''}</div>
+    ${open ? trackActions(tr) : ''}</div>`;
+}
 function contHTML(): string {
   if (!S) return '';
-  const own = selShip() ?? S.ships.find((s) => s.alive);
-  const list = Object.values(S.tracks).sort((a, b) => (own ? dist(a.p, own.p) - dist(b.p, own.p) : 0));
-  const rows = list.map((tr) => {
-    const r = own ? dist(tr.p, own.p) : 0;
-    let cpa = '';
-    if (own) { const [tca, dca] = closestApproach([tr.p[0] - own.p[0], tr.p[1] - own.p[1], 0], [tr.v[0] - own.v[0], tr.v[1] - own.v[1], 0]); if (tca > 0 && tca < 48 * 3600) cpa = `${fD(dca)} in ${(tca / 3600).toFixed(1)} h`; }
-    return `<tr class="click ${sel?.kind === 'track' && sel.id === tr.id ? 'sel' : ''}" data-act="selTrack" data-arg="${tr.id}"><td style="color:${IDC[tr.ident]}">T${tr.id}</td><td>${esc(tr.cls)}</td><td style="color:${IDC[tr.ident]}">${identLabel(tr.ident)}</td><td>q${tr.q}</td><td>${fD(r)}</td><td class="sub">±${fD(tr.err)}</td><td class="sub">${cpa}</td></tr>`;
-  }).join('');
-  const t = selTrack();
-  const det = t ? `<h3>Track T${t.id}</h3><dl class="kv"><dt>Identity</dt><dd>${identLabel(t.ident)} — ${esc(t.cls)}</dd><dt>Quality</dt><dd>${['', 'detection (range unknown)', 'track', 'fire control'][t.q]} · error ellipse ${fD(t.ell?.[0] ?? t.err)} × ${fD(t.ell?.[1] ?? t.err)} · ${t.seenBy} sensor${t.seenBy === 1 ? '' : 's'} · ${t.kf?.n ?? 0} updates</dd>
-    <dt>Light delay</dt><dd>${t.lag.toFixed(2)} s (you see where it was)</dd><dt>Telescope dwell</dt><dd>${t.teleDwell.toFixed(0)} s ${t.teleDwell >= 120 ? '(class inspected)' : ''}</dd><dt>Last seen</dt><dd>${((S.t - t.last)).toFixed(0)} s ago</dd></dl>
-    <div class="row"><button data-act="tele" title="Point the selected ship's telescope at this contact (classification, fire control)">Cue telescope</button><button data-act="tab" data-arg="wpn">Salvo…</button><button data-act="intercept">Intercept (kick)</button></div>` : '';
-  return `${det}<h3>Contacts (${list.length})</h3><p class="sub">Positions are light-delayed and noisy. Hostile needs evidence: a kick burn, weapons fire, a navy transponder or a telescope inspection.</p><table><tr><th>ID</th><th>Class</th><th>Ident</th><th>Q</th><th>Range</th><th>Error</th><th>Closest approach</th></tr>${rows}</table>`;
+  const list = threats();
+  if (!list.length) return '<p class="sub">No contacts. Space is big: advance time or move pickets out for a wider baseline.</p>';
+  const names = ['INBOUND MISSILES', 'HOSTILE', 'SUSPECT / UNKNOWN', 'NEUTRAL', 'DECOYS'];
+  let html = '<div class="tb">';
+  for (let gI = 0; gI < 5; gI++) {
+    const g = list.filter((x) => x.grp === gI);
+    if (!g.length) continue;
+    html += `<div class="grp">${names[gI]} · ${g.length}</div>`;
+    if (gI === 0) {
+      // missiles grouped by the ship they are heading for
+      const by = new Map<string, Threat[]>();
+      for (const x of g) by.set(x.who, [...(by.get(x.who) ?? []), x]);
+      for (const [who, ms] of by) html += `<div class="tc" style="--c:${C.H}"><div class="t1"><b>▼ ${ms.length} MISSILE${ms.length > 1 ? 'S' : ''} → ${esc(who.toUpperCase())}</b><span class="rng">${fD(Math.min(...ms.map((m) => m.r)))}</span></div><div class="t2">FIRST IMPACT IN ${fHM(Math.min(...ms.map((m) => m.tca > 0 ? m.tca : Infinity)))} · ${fV(Math.max(...ms.map((m) => m.closing)))} CLOSING</div></div>`;
+      continue;
+    }
+    for (const x of g.slice(0, gI >= 3 ? 6 : 30)) html += threatCard(x, lastTrackSel === x.tr.id);
+    if (gI >= 3 && g.length > 6) html += `<div class="sub">… and ${g.length - 6} more</div>`;
+  }
+  return html + '</div><p class="sub">Click a contact for actions. Right-click contacts, ships or empty space on the plot for more.</p>';
 }
 
-function fireHTML(): string {
-  const s = selShip();
-  if (!s || !S) return '<p class="sub">Select one of your ships.</p>';
-  const T = S.tracks;
+/** The selected contact or ship, as a "hook" card on the plot. */
+function hookHTML(): string {
+  if (!S) return '';
+  const t = sel?.kind === 'track' ? S.tracks[String(sel.id)] : undefined;
+  if (t) { const x = threats().find((q) => q.tr.id === t.id); return x ? threatCard(x, true).replace('class="tc', 'class="tc hk') : ''; }
+  const s = sel?.kind === 'ship' ? S.ships.find((q) => q.id === sel!.id && q.alive) : undefined;
+  if (!s) return '';
+  const kDv = KICK[s.design.kick.type].ve * Math.log((s.mass - s.fusionProp) / Math.max(1, s.mass - s.fusionProp - s.kickProp));
+  const missiles = s.weapons.filter((w) => w.def.kind === 'missiles').reduce((a, w) => a + w.ammo, 0);
+  return `<div class="h1" style="--c:${C.F}"><b>● ${esc(s.name.toUpperCase())}</b><span class="sub">${esc(s.cls)}</span><span style="margin-left:auto">${s.order.type === 'doctrine' ? esc((s.phase || s.role).toUpperCase()) : esc(s.order.type.toUpperCase())}</span></div>
+  <div class="t2">KICK ${fV(kDv)} · ${missiles} MSL · HULL ${pct(s.structure / s.structureMax)}% · HEAT ${pct(s.heat / s.design.sinkJ)}%${s.thrusting ? ' · BURNING' : ''}</div>
+  <div class="acts"><button data-act="tab" data-arg="plan">Plan move</button><button data-act="tab" data-arg="wpn">Weapons</button><button data-act="doctrine">Doctrine</button><button data-act="evade">Evade</button><button data-act="decoy" ${s.decoys ? '' : 'disabled'}>Decoy</button></div>`;
+}
+
+function weaponRows(s: Ship): string {
+  const T = S!.tracks;
   const opts = (cur: number | null | undefined, missilesToo: boolean) => `<option value="">— none —</option>` + Object.values(T)
     .filter((tr) => tr.kind === 'ship' || (missilesToo && tr.kind === 'missile'))
     .sort((a, b) => dist(a.p, s.p) - dist(b.p, s.p)).slice(0, 40)
@@ -531,27 +729,63 @@ function fireHTML(): string {
       ${w.mode === 'manual' ? `<select data-wt="${i}">${opts(w.assigned, d.kind !== 'coilgun')}</select>` : ''}</td>
       <td>${w.hp < 0.4 ? '<span class="bad">disabled</span>' : w.target != null ? `<span class="warn">T${w.target}</span>` : '<span class="sub">idle</span>'}</td></tr>`;
   }).join('');
-  // strike planner (time on target across several ships)
+  return `<table><tr><th>Weapon</th><th>Mode / target</th><th>Now</th></tr>${rows}</table>`;
+}
+
+const engSel = new Set<number>();
+const engCount = new Map<number, number>();
+let engArm = false;           // second click needed to fire against the ROE
+let engAt: number | null = null;
+let leakKey = '';
+
+/** One-step engagement: who shoots, how many, when it lands, what the defence will do. */
+function fireHTML(): string {
+  const s = selShip();
+  if (!S) return '';
   const t = selTrack();
-  let strike = '<p class="sub">Select a target contact to plan a missile strike.</p>';
+  const hostile = Object.values(S.tracks).filter((x) => x.kind === 'ship' && (x.ident === 'H' || x.ident === 'S'));
+  const pick = !t ? `<div class="grp">PICK A TARGET</div>${hostile.length ? hostile.map((x) => `<button data-act="engageOn" data-arg="${x.id}" style="margin:2px">${SYM[x.ident]} T${x.id} ${esc(x.cls)}</button>`).join('') : '<p class="sub">No hostile or suspect contacts.</p>'}` : '';
+  let strike = '';
   if (t) {
+    const col = idCol(t.ident);
+    const roeOk = t.ident === 'H';
     const shooters = S.ships.filter((x) => x.alive && x.weapons.some((w) => w.def.kind === 'missiles' && w.ammo > 0));
-    const ests = shooters.map((x) => ({ x, e: strikeEstimate(null as never, x, t), ammo: x.weapons.filter((w) => w.def.kind === 'missiles').reduce((a, w) => a + w.ammo, 0) }));
-    const earliest = S.t + Math.max(0, ...ests.filter((q) => strikeSel.has(q.x.id)).map((q) => q.e.tof));
-    const warn = t.ident !== 'H' ? `<p class="bad">ROE: T${t.id} is ${identLabel(t.ident)}, not Hostile: launching is a violation.</p>` : '';
-    const qwarn = t.err > 2e4 ? `<p class="warn">Track error ±${fD(t.err)} is more than the missiles can divert: get a fire-control track first.</p>` : '';
-    strike = `<h3>Strike on T${t.id} ${esc(t.cls)}</h3>${warn}${qwarn}
-    <table><tr><th></th><th>Ship</th><th>Missiles</th><th>Range</th><th>Flight</th></tr>${ests.map((q) => `<tr><td><input type="checkbox" data-sk="${q.x.id}" ${strikeSel.has(q.x.id) ? 'checked' : ''}></td><td>${esc(q.x.name)}</td><td>${q.ammo}</td><td>${fD(dist(q.x.p, t.p))}</td><td>${(q.e.tof / 60).toFixed(0)} min</td></tr>`).join('')}</table>
-    <div class="row">Per ship <input id="sk-n" type="number" min="1" value="${strikeN}" style="width:56px"> · arrive at <input id="sk-t" type="number" step="0.05" value="${(Math.max(earliest, strikeT ?? 0) / 3600).toFixed(2)}" style="width:80px"> h (earliest ${(earliest / 3600).toFixed(2)})</div>
-    <div class="row"><button data-act="strike" ${strikeSel.size ? '' : 'disabled'}>Schedule strike</button><button data-act="leak">Forecast leak</button></div>
-    ${leakForecast ? `<p>Forecast for ${leakForecast.key} missiles against 3 point-defence looks at Ph 0.34: P(at least one leaker) <b>${pct(leakForecast.pAny)}%</b>, expected leakers ${leakForecast.mean.toFixed(1)}.</p>` : ''}
-    <p class="sub">Missiles pace themselves to arrive together, release two decoys each inside 2,500 km and sprint. Lasers kill fast at short range: a strike that arrives in one wave saturates them.</p>`;
+    if (!engSel.size && s && shooters.includes(s)) engSel.add(s.id);
+    const rowsS = shooters.map((x) => {
+      const ammo = x.weapons.filter((w) => w.def.kind === 'missiles').reduce((a, w) => a + w.ammo, 0);
+      const n = Math.min(ammo, engCount.get(x.id) ?? Math.min(4, ammo));
+      const e = strikeEstimate(null as never, x, t);
+      return `<div class="shooter"><input type="checkbox" data-sk="${x.id}" ${engSel.has(x.id) ? 'checked' : ''}><span class="nm">${esc(x.name)} <span class="sub">${fD(dist(x.p, t.p))} · ${Math.round(e.tof / 60)} min</span></span>
+        <span class="step"><button data-act="engN" data-arg="${x.id}:-1">−</button><b style="min-width:22px;text-align:center">${n}</b><button data-act="engN" data-arg="${x.id}:1">+</button></span><span class="sub">/${ammo}</span></div>`;
+    }).join('');
+    const chosen = shooters.filter((x) => engSel.has(x.id));
+    const total = chosen.reduce((a, x) => a + Math.min(x.weapons.filter((w) => w.def.kind === 'missiles').reduce((q, w) => q + w.ammo, 0), engCount.get(x.id) ?? 4), 0);
+    const asap = S.t + Math.max(0, ...chosen.map((x) => strikeEstimate(null as never, x, t).tof));
+    const tot = Math.max(asap, engAt ?? 0);
+    const key = `${total}`;
+    if (total > 0 && key !== leakKey) { leakKey = key; leakForecast = null; host.send({ type: 'leak', n: total, ph: 0.34, volleys: 3, id: total }); }
+    const fc = leakForecast && leakForecast.key === key ? `<div class="kv" style="margin-top:6px"><dt>Leak forecast</dt><dd>P(≥1 hit) <b>${pct(leakForecast.pAny)}%</b> · expected ${leakForecast.mean.toFixed(1)} of ${total}</dd></div>` : '';
+    const qWarn = t.err > 2e4 ? `<p class="warn">TRACK ±${fD(t.err)}: too coarse for the missiles' divert. Get a second sensor on it, or lidar.</p>` : '';
+    strike = `<div class="tc sel" style="--c:${col};cursor:default"><div class="t1"><b>${SYM[t.ident]} T${String(t.id).padStart(2, '0')} ${esc(t.cls.toUpperCase())}</b><span class="chip" style="color:${col}">${identLabel(t.ident).toUpperCase()}</span><span class="rng">${s ? fD(dist(s.p, t.p)) : ''}</span></div>
+      <div class="t2">${roeOk ? '<span class="good">ROE: CLEARED TO ENGAGE</span>' : `<span class="bad">ROE: NOT IDENTIFIED HOSTILE — FIRING IS A VIOLATION${t.ident === 'N' ? ' (NEUTRAL)' : ''}</span>`}</div></div>
+      <div class="grp">MISSILES · TIME ON TARGET</div>${rowsS || '<p class="sub">No ship has missiles left.</p>'}
+      <div class="row"><span class="lbl">Arrive</span><button data-act="engAsap" class="${engAt == null ? 'on' : ''}">ASAP ${fT(asap)}</button><button data-act="engLater" class="${engAt != null ? 'on' : ''}">+30 min</button></div>
+      ${qWarn}${fc}
+      <button class="fire ${roeOk ? 'ok' : ''}" data-act="engFire" ${total ? '' : 'disabled'}>${!roeOk && !engArm ? 'ROE VIOLATION — CLICK AGAIN TO FIRE' : `FIRE ${total} MISSILE${total === 1 ? '' : 'S'} · ON TARGET ${fT(tot)}`}</button>
+      ${s && s.weapons.some((w) => w.def.kind === 'coilgun' || (w.def.kind === 'laser' && w.def.role === 'main')) ? `<div class="grp">GUNS AND BEAMS · ${esc(s.name.toUpperCase())}</div><div class="row"><button data-act="engGuns">Assign to T${t.id}</button><button data-act="engGunsAuto">Release to auto</button></div>` : ''}`;
   }
-  return `<h3>Fire control — ${esc(s.name)}</h3>
-  <div class="row">ROE <span class="seg">${(['hold', 'tight', 'free'] as const).map((r) => `<button data-act="roe" data-arg="${r}" class="${s.roe === r ? 'on' : ''}">${r}</button>`).join('')}</span>
-  <button data-act="decoyAuto" class="${s.autoDecoy ? 'on' : ''}" title="Drop decoys automatically when missiles are about to arrive">Auto decoys</button><button data-act="decoy" ${s.decoys ? '' : 'disabled'}>Drop decoy (${s.decoys})</button></div>
-  <table><tr><th>Weapon</th><th>Mode / target</th><th>Engaging</th></tr>${rows}</table>
-  ${strike}`;
+  const posture = s ? (() => {
+    const pdMode = s.weapons.find((w) => w.def.kind === 'flak' || (w.def.kind === 'laser' && w.def.role === 'pd'))?.mode ?? 'pd-self';
+    const mainMode = s.weapons.find((w) => w.def.kind === 'coilgun' || (w.def.kind === 'laser' && w.def.role === 'main'))?.mode ?? 'auto';
+    const b = (act: string, arg: string, on: boolean, txt: string) => `<button data-act="${act}" data-arg="${arg}" class="${on ? 'on' : ''}">${txt}</button>`;
+    return `<div class="grp">POSTURE · ${esc(s.name.toUpperCase())}</div>
+    <div class="row"><span class="lbl" style="width:84px">Point def.</span><span class="seg">${b('pdSet', 'pd-self', pdMode === 'pd-self', 'Self')}${b('pdSet', 'pd-area', pdMode === 'pd-area', 'Area 300 km')}${b('pdSet', 'hold', pdMode === 'hold', 'Off')}</span></div>
+    <div class="row"><span class="lbl" style="width:84px">Main guns</span><span class="seg">${b('mainSet', 'auto', mainMode === 'auto', 'Auto')}${b('mainSet', 'hold', mainMode === 'hold', 'Hold')}</span>${mainMode === 'manual' ? '<span class="chip" style="color:var(--warn)">MANUAL</span>' : ''}</div>
+    <div class="row"><span class="lbl" style="width:84px">ROE</span><span class="seg">${(['hold', 'tight', 'free'] as const).map((r) => b('roe', r, s.roe === r, r)).join('')}</span></div>
+    <div class="row"><span class="lbl" style="width:84px">Decoys</span><span class="seg">${b('decoyAuto', '', s.autoDecoy, 'Auto')}</span><button data-act="decoy" ${s.decoys ? '' : 'disabled'}>Drop now (${s.decoys})</button></div>
+    <details><summary class="sub">Per-weapon detail</summary>${weaponRows(s)}</details>`;
+  })() : '<p class="sub">Select one of your ships for its weapon posture.</p>';
+  return `<h3>Engage</h3>${pick}${strike}${posture}`;
 }
 /** Range at which a laser still beats the ablation threshold by a useful margin (2e7 W/m^2). */
 function laserReach(beam: number, lambda: number, D: number): number {
@@ -656,7 +890,8 @@ function objHTML(): string {
 
 function logHTML(): string {
   if (!S) return '';
-  return '<div class="log">' + S.log.slice(-80).reverse().map((l) => `<p class="${l.kind === 'kill' ? 'bad' : l.kind === 'roe' ? 'warn' : l.kind === 'event' ? 'good' : ''}"><span class="t">${fT(l.t)}</span>${esc(l.msg)}</p>`).join('') + '</div>';
+  const all = (document.getElementById('logall') as HTMLInputElement | null)?.checked;
+  return '<div class="log">' + S.log.filter((l) => all || !/burned a|flak killed|launched \d+ missile|Mass driver launched/.test(l.msg)).slice(-80).reverse().map((l) => `<p class="${l.kind === 'kill' ? 'bad' : l.kind === 'roe' ? 'warn' : l.kind === 'event' ? 'good' : ''}"><span class="t">${fT(l.t)}</span>${esc(l.msg)}</p>`).join('') + '</div>';
 }
 
 // ------------------------------------------------------------ actions
@@ -670,7 +905,7 @@ function act(a: string, arg?: string): void {
     case 'selTrack': sel = { kind: 'track', id: Number(arg) }; renderPane(true); return;
     case 'speed': host.send({ type: 'speed', x: Number(arg) }); return;
   }
-  if (S.over && !['startTutorial', 'startLagrange', 'tutHide', 'newGame', 'save', 'load', 'exportReplay', 'replay', 'dzReset'].includes(a)) return;
+  if (S.over && !['startTutorial', 'startLagrange', 'tutHide', 'centerOn', 'newGame', 'save', 'load', 'exportReplay', 'replay', 'dzReset'].includes(a)) return;
   switch (a) {
     case 'doctrine': if (s) send({ c: 'order', ship: s.id, order: { type: 'doctrine' } }); break;
     case 'coast': if (s) send({ c: 'order', ship: s.id, order: { type: 'coast' } }); break;
@@ -739,6 +974,47 @@ function act(a: string, arg?: string): void {
     }
     case 'dzReset': delete customDesigns[designCls]; renderPane(true); break;
     case 'tutHide': tutHidden = true; renderPane(true); break;
+    case 'nextEvent': host.send({ type: 'advance', seconds: 86400 }); break;
+    case 'teleOn': { const id = Number(arg); lastTrackSel = id; const sh = selShip() ?? S.ships.find((x) => x.alive); if (sh) { send({ c: 'tele', ship: sh.id, track: id }); toast(`${sh.name}: telescope on T${id}`); } break; }
+    case 'engageOn': lastTrackSel = Number(arg); sel = { kind: 'track', id: lastTrackSel }; engArm = false; engAt = null; setTab('wpn'); break;
+    case 'interceptOn': {
+      lastTrackSel = Number(arg); sel = { kind: 'track', id: lastTrackSel }; setTab('plan');
+      const sh = selShip(); if (sh) { engReq++; engReport = null; host.send({ type: 'engage', ship: sh.id, track: lastTrackSel, mode: 'pass', standoff: 3e6, drive: 'kick', id: engReq }); }
+      break;
+    }
+    case 'centerOn': { const tr = S.tracks[arg!]; if (tr) { const [x, y] = toView(tr.p); view.cx = x; view.cy = y; } break; }
+    case 'engN': { const [id, d] = arg!.split(':').map(Number); const sh = S.ships.find((x) => x.id === id); if (sh) { const ammo = sh.weapons.filter((w) => w.def.kind === 'missiles').reduce((a, w) => a + w.ammo, 0); engCount.set(id, Math.max(1, Math.min(ammo, (engCount.get(id) ?? Math.min(4, ammo)) + d))); engSel.add(id); } renderPane(true); break; }
+    case 'engAsap': engAt = null; renderPane(true); break;
+    case 'engLater': engAt = S.t + 1800 + Math.max(0, ...[...engSel].map((id) => { const sh = S!.ships.find((x) => x.id === id); const tr = selTrack(); return sh && tr ? strikeEstimate(null as never, sh, tr).tof : 0; })); renderPane(true); break;
+    case 'engFire': {
+      const tr = selTrack(); if (!tr) break;
+      if (tr.ident !== 'H' && !engArm) { engArm = true; renderPane(true); break; }
+      engArm = false;
+      const chosen = S.ships.filter((x) => x.alive && engSel.has(x.id));
+      const asap = S.t + Math.max(0, ...chosen.map((x) => strikeEstimate(null as never, x, tr).tof));
+      const tot = Math.max(asap, engAt ?? 0);
+      for (const x of chosen) {
+        const ammo = x.weapons.filter((w) => w.def.kind === 'missiles').reduce((a, w) => a + w.ammo, 0);
+        const n = Math.min(ammo, engCount.get(x.id) ?? Math.min(4, ammo));
+        if (n > 0) send({ c: 'strike', ship: x.id, ships: [x.id], target: tr.id, perShip: n, tot });
+      }
+      toast(`Strike on T${tr.id}: on target ${fT(tot)}`); break;
+    }
+    case 'engGuns': if (s && lastTrackSel != null) { s.weapons.forEach((w, i) => { if (w.def.kind === 'coilgun' || (w.def.kind === 'laser' && w.def.role === 'main')) send({ c: 'fire', ship: s.id, weapon: i, target: lastTrackSel }); }); toast(`${s.name}: guns and beams on T${lastTrackSel}`); } break;
+    case 'engGunsAuto': if (s) s.weapons.forEach((w, i) => { if (w.def.kind === 'coilgun' || (w.def.kind === 'laser' && w.def.role === 'main')) send({ c: 'mode', ship: s.id, weapon: i, mode: 'auto' }); }); break;
+    case 'pdSet': if (s) s.weapons.forEach((w, i) => { if (w.def.kind === 'flak' || (w.def.kind === 'laser' && w.def.role === 'pd')) send({ c: 'mode', ship: s.id, weapon: i, mode: arg as Ship['weapons'][number]['mode'] }); }); setTimeout(() => renderPane(true), 100); break;
+    case 'mainSet': if (s) s.weapons.forEach((w, i) => { if (w.def.kind === 'coilgun' || (w.def.kind === 'laser' && w.def.role === 'main')) send({ c: 'mode', ship: s.id, weapon: i, mode: arg as Ship['weapons'][number]['mode'] }); }); setTimeout(() => renderPane(true), 100); break;
+    case 'ctxMove': case 'ctxMoveKick': {
+      if (!s || !ctxPoint) break;
+      // a co-rotating point, expressed as an offset from L1 (stays put on the rotating plot)
+      const [l1] = lpoint('L1', S.t);
+      const a = -moonAngle(S.t), c = Math.cos(a), sn = Math.sin(a);
+      const d: V3 = [ctxPoint[0] - l1[0], ctxPoint[1] - l1[1], 0];
+      send({ c: 'order', ship: s.id, order: { type: 'hold', ref: { kind: 'lpoint', point: 'L1', offset: [c * d[0] - sn * d[1], sn * d[0] + c * d[1], 0] }, drive: act2kick(arg) } });
+      toast(`${s.name}: moving to the marked point on the ${act2kick(arg) === 'kick' ? 'kick stage' : 'fusion drive'}`); break;
+    }
+    case 'ctxStandoff': if (s && lastTrackSel != null) { const tr = S.tracks[String(lastTrackSel)]; if (tr) { const d = dist(s.p, tr.p) || 1; const off: V3 = [(s.p[0] - tr.p[0]) / d * 5e5, (s.p[1] - tr.p[1]) / d * 5e5, 0]; send({ c: 'order', ship: s.id, order: { type: 'hold', ref: { kind: 'track', id: tr.id, offset: off }, drive: 'kick' } }); toast(`${s.name}: closing to 500 km of T${tr.id}`); } } break;
+    case 'ctxCold': if (s) send({ c: 'emcon', ship: s.id, radiators: !s.radiators }); break;
     case 'tutNext': tutStep = Math.min(STEPS.length - 1, tutStep + 1); renderPane(true); break;
     case 'tutPrev': tutStep = Math.max(0, tutStep - 1); renderPane(true); break;
     case 'startTutorial': startScenario('escort'); break;
@@ -751,6 +1027,8 @@ function act(a: string, arg?: string): void {
   }
 }
 let lastShipSel: number | null = null, lastTrackSel: number | null = null;
+let ctxPoint: V3 | null = null;
+const act2kick = (arg?: string): DriveSel => (arg === 'kick' ? 'kick' : 'transit');
 
 function setTab(t: string): void {
   tab = t;
@@ -773,13 +1051,13 @@ const tutTrack = (): Track | undefined => S ? Object.values(S.tracks).find((t) =
 const escortShip = (): Ship | undefined => S?.ships.find((x) => x.id === S!.flags.escortShip);
 const STEPS: Step[] = [
   { title: 'Your ship', body: 'You command the frigate <b>Halyard</b> (blue arrow). Click it on the map, or press Tab. The <b>Ship</b> tab shows its two drives: a fusion drive that pushes at a few thousandths of a g for days, and a kick stage that gives almost 2 g for under a kilometre per second of Δv.', done: () => lastShipSel === S?.flags.escortShip },
-  { title: 'Turns', body: 'Time here is turn-based, as in Aurora: the <b>+30 s … +1 day</b> buttons run the clock until the time is up or something happens. Press <b>+5 min</b> (Enter repeats the last turn). The tanker <b>Marigold</b> is the green diamond near you: a neutral.', done: () => (S?.t ?? 0) >= 300 },
-  { title: 'An unknown contact', body: 'Open <b>Contacts</b> (key N). Besides Marigold there is a contact with no transponder, off the lane toward the Moon. Select it. Its position is an <b>error ellipse</b>: a passive sensor measures angles, not range, so one sensor alone leaves it long along the line of sight.', done: () => { const t = tutTrack(); return !!t && lastTrackSel === t.id; } },
-  { title: 'Classify it', body: 'With Halyard and the contact selected, press <b>Cue telescope</b> in Contacts. The narrow telescope is far more sensitive along a known bearing; after about two minutes of dwell it reveals the class. Advance in short turns (+30 s).', done: () => { const t = tutTrack(); return !!t && (t.teleDwell >= 120 || t.ident === 'H'); } },
-  { title: 'Wait for its move', body: 'Under strict rules of engagement you may not fire on it yet: it is not identified <b>Hostile</b>. Advance <b>+1 h</b>. The clock stops by itself when something changes — watch the toast at the top. A burn on a military kick stage or a racing drive is evidence; a weapon launch certainly is.', done: () => { const t = tutTrack(); return !!t && t.ident === 'H' || (S?.t ?? 0) > 2 * 3600; } },
+  { title: 'Turns', body: 'Time is turn-based, as in Aurora: <b>▶▶ Next</b> (N) runs until something happens; the +30 s … +1 day buttons run a fixed turn unless interrupted. Press <b>+5m</b> now (Enter repeats the last turn). The tanker <b>Marigold</b> is the green diamond near you: a neutral.', done: () => (S?.t ?? 0) >= 300 },
+  { title: 'An unknown contact', body: 'Open <b>Threats</b> (key K). Besides Marigold there is a contact with no transponder, off the lane toward the Moon. Click its card (or the square on the plot). Its position is an <b>error ellipse</b>: a passive sensor measures angles, not range, so one sensor alone leaves it long along the line of sight.', done: () => { const t = tutTrack(); return !!t && lastTrackSel === t.id; } },
+  { title: 'Classify it', body: 'Press <b>Telescope</b> on its card (or T, or right-click it on the plot). The narrow telescope is far more sensitive along a known bearing; after about two minutes of dwell it reveals the class. Advance in short turns (+30 s).', done: () => { const t = tutTrack(); return !!t && (t.teleDwell >= 120 || t.ident === 'H'); } },
+  { title: 'Wait for its move', body: 'Under strict rules of engagement you may not fire on it yet: it is not identified <b>Hostile</b>. Press <b>▶▶ Next</b>. The clock stops by itself when something changes — watch the toast at the top. A burn on a military kick stage or a racing drive is evidence; a weapon launch certainly is.', done: () => { const t = tutTrack(); return !!t && t.ident === 'H' || (S?.t ?? 0) > 2 * 3600; } },
   { title: 'Plan the intercept', body: 'It is chasing Marigold. Open <b>Plan</b> (P): the <b>engagement planner</b> lists intercept options against the selected contact for the next day — Δv against your budget, the passing speed, and how long each side spends inside the other\'s useful laser range (the closing speed decides it). Compute options; commit one if you like, or press <b>Doctrine</b> in the Ship tab and Halyard will place itself between Marigold and the threat.', done: () => !!engReport || (escortShip()?.order.type ?? 'doctrine') !== 'doctrine' || (S?.t ?? 0) > 4.5 * 3600 },
-  { title: 'Fire control', body: 'Open <b>Fire</b> (M). Set the PD laser to <b>Point defence: area 300 km</b> so it also shoots missiles aimed at Marigold. Set the coilgun to <b>Manual</b> and pick the contact: a spinal gun fires only when the ship points at the target, and at 1,000 km a target dodging on its kick stage moves farther than the ship is long during the slug\'s flight (the dodge cone).', done: () => !!escortShip()?.weapons.some((w) => w.mode === 'pd-area') },
-  { title: 'Strike', body: 'In <b>Fire</b>, with the contact selected: tick Halyard under <b>Strike</b>, choose 3 missiles and press <b>Schedule strike</b>. The missiles pace themselves to arrive at the time you set; each releases two decoys and sprints when it gets close. Forecast the leak to see how saturation works against point defence.', done: () => (S?.stats['launch:B:lance'] ?? 0) > 0 || (S?.sched ?? 0) > 0 || (S?.t ?? 0) > 6 * 3600 },
+  { title: 'Fire control', body: 'Open <b>Engage</b> (E). Under Posture, set point defence to <b>Area 300 km</b> so it also shoots missiles aimed at Marigold. <b>Assign</b> guns and beams to the contact once it is Hostile: a spinal gun fires only when the ship points at the target, and at 1,000 km a target dodging on its kick stage moves farther than the ship is long during the slug\'s flight (the dodge cone).', done: () => !!escortShip()?.weapons.some((w) => w.mode === 'pd-area') },
+  { title: 'Strike', body: 'In <b>Engage</b>, with the contact selected: Halyard is ticked; set the missile count with − and +, and press <b>FIRE</b>. The leak forecast updates as you change the count. Missiles pace themselves to arrive together; each releases two decoys and sprints when close.', done: () => (S?.stats['launch:B:lance'] ?? 0) > 0 || (S?.sched ?? 0) > 0 || (S?.t ?? 0) > 6 * 3600 },
   { title: 'Bring her home', body: 'Keep Halyard within <b>1,000 km</b> of Marigold: an armed escort that close makes boarding impossible. She brakes harder than your fusion drive can, so use the kick stage (Plan → Hold, or Doctrine) to stay with her. The mass driver on the Moon may send drones after her: keep point defence in area mode. Advance until Marigold docks at the depot.', done: () => !!S?.over },
 ];
 function tutHTML(): string {
@@ -957,6 +1235,35 @@ function setupInput(): void {
     if (drag?.ruler) rulerMode = false;
     drag = null;
   });
+  c.addEventListener('mousemove', (e) => { mouse = { x: e.offsetX, y: e.offsetY }; });
+  c.addEventListener('mouseleave', () => { mouse = null; });
+  c.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (!S) return;
+    const p = pick(e.offsetX, e.offsetY);
+    const m = $('#ctx');
+    let html = '';
+    const own = selShip();
+    if (p?.kind === 'track') {
+      const tr = S.tracks[String(p.id)];
+      lastTrackSel = p.id; sel = p;
+      html = `<div class="ch">T${tr.id} ${esc(tr.cls.toUpperCase())} · ${identLabel(tr.ident).toUpperCase()}</div>
+        ${tr.ident !== 'N' && tr.kind === 'ship' ? `<button data-act="engageOn" data-arg="${tr.id}">Engage…  (E)</button><button data-act="interceptOn" data-arg="${tr.id}">Intercept options…  (I)</button>${own ? `<button data-act="ctxStandoff">Close to 500 km (${esc(own.name)})</button>` : ''}` : ''}
+        ${tr.kind === 'ship' ? `<button data-act="teleOn" data-arg="${tr.id}">Point telescope  (T)</button>` : ''}<button data-act="centerOn" data-arg="${tr.id}">Center</button>`;
+    } else if (p?.kind === 'ship') {
+      const sh = S.ships.find((x) => x.id === p.id)!;
+      lastShipSel = p.id; sel = p;
+      html = `<div class="ch">${esc(sh.name.toUpperCase())}</div><button data-act="tab" data-arg="plan">Plan move…</button><button data-act="doctrine">Doctrine</button><button data-act="coast">Coast</button><button data-act="evade">Evade (kick jinks)</button><button data-act="decoy">Drop decoy</button><button data-act="ctxCold">${sh.radiators ? 'Run cold (radiators in)' : 'Deploy radiators'}</button><button data-act="tab" data-arg="wpn">Weapons…</button>`;
+    } else {
+      ctxPoint = unscr(e.offsetX, e.offsetY);
+      html = own ? `<div class="ch">${esc(own.name.toUpperCase())} · MARKED POINT</div><button data-act="ctxMove" data-arg="transit">Move here (fusion)</button><button data-act="ctxMoveKick" data-arg="kick">Move here (kick stage)</button><button data-act="nextEvent">Next event</button>` : `<div class="ch">SELECT ONE OF YOUR SHIPS FIRST</div><button data-act="nextEvent">Next event</button>`;
+    }
+    m.innerHTML = html; m.style.display = 'block';
+    m.style.left = Math.min(e.clientX, innerWidth - 220) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - 260) + 'px';
+    renderPane(true);
+  });
+  document.addEventListener('mousedown', (e) => { if (!(e.target as HTMLElement).closest('#ctx')) $('#ctx').style.display = 'none'; });
+  document.addEventListener('click', (e) => { if ((e.target as HTMLElement).closest('#ctx button')) setTimeout(() => { $('#ctx').style.display = 'none'; }, 0); });
   c.addEventListener('wheel', (e) => {
     e.preventDefault();
     const before = unscr(e.offsetX, e.offsetY);
@@ -990,7 +1297,7 @@ function setupInput(): void {
     const el = e.target as HTMLInputElement;
     if (el.dataset.wm && lastShipSel != null) { send({ c: 'mode', ship: lastShipSel, weapon: Number(el.dataset.wm), mode: el.value as Ship['weapons'][number]['mode'] }); setTimeout(() => renderPane(true), 120); return; }
     if (el.dataset.wt && lastShipSel != null) { send({ c: 'fire', ship: lastShipSel, weapon: Number(el.dataset.wt), target: el.value ? Number(el.value) : null }); return; }
-    if (el.dataset.sk) { const id = Number(el.dataset.sk); if (el.checked) strikeSel.add(id); else strikeSel.delete(id); renderPane(true); return; }
+    if (el.dataset.sk) { const id = Number(el.dataset.sk); if (el.checked) engSel.add(id); else engSel.delete(id); engArm = false; renderPane(true); return; }
     if (el.id === 'sk-n') { strikeN = Number(el.value) || 1; return; }
     if (el.dataset.irq && S) { const irq = { ...S.irq, [el.dataset.irq]: el.checked }; host.send({ type: 'irq', settings: irq }); }
     else if (el.id === 'dz-cls') { designCls = el.value; renderPane(true); }
@@ -1001,6 +1308,10 @@ function setupInput(): void {
     const sp = [0, 10, 60, 300, 1000, 3000];
     if (e.key === ' ') { e.preventDefault(); host.send({ type: 'speed', x: S && (S.speed > 0 || S.advanceTo != null) ? 0 : 60 }); }
     else if (e.key === 'Enter') { e.preventDefault(); host.send({ type: 'advance', seconds: lastAdvance }); }
+    else if (e.key === 'n' || e.key === 'N') host.send({ type: 'advance', seconds: 86400 });
+    else if ((e.key === 't' || e.key === 'T') && lastTrackSel != null) act('teleOn', String(lastTrackSel));
+    else if ((e.key === 'e' || e.key === 'E') && lastTrackSel != null) act('engageOn', String(lastTrackSel));
+    else if ((e.key === 'i' || e.key === 'I') && lastTrackSel != null) act('interceptOn', String(lastTrackSel));
     else if (e.key >= '1' && e.key <= '6') host.send({ type: 'speed', x: sp[Number(e.key) - 1] });
     else if (e.key === 'b' || e.key === 'B') document.body.classList.toggle('noside');
     else if (e.key === 'r' || e.key === 'R') { view.rot = !view.rot; trails.clear(); }

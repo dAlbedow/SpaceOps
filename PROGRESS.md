@@ -62,6 +62,24 @@ v0.3 (29 Nov 2026), more hands-on play in the vein of Aurora 4X and Children of 
 Balance after v0.3 (9 AI-vs-AI games): Atlantic 6, Meridian 3 (screen 1-2, shadow 2-1, mimic 0-3
 for Meridian-Atlantic): the mimic plan lost its edge and needs another pass.
 
+v0.3.1 (29 Nov 2026), feel and flow:
+- The plot is a combat information center: phosphor palette, NTDS-style symbols (friendly circle,
+  hostile diamond, unknown and suspect squares), two-line data blocks with range, closing speed and
+  track quality (decluttered), range rings and a bearing scale with a sensor sweep around the selected
+  ship, the Moon's occultation cone, a condition indicator (green, yellow, red), cursor bearing and
+  range, scanlines and vignette.
+- Threats tab replaces Contacts: contacts grouped (inbound missiles by target ship, hostile, suspect
+  and unknown, neutral, decoys), each card with closing speed, closest approach to the nearest ship we
+  protect, track quality and one-click actions (telescope, engage, intercept, center). The selected
+  contact or ship also shows as a card on the plot.
+- Engage tab replaces the Fire tab: pick shooters, set missile counts with − and +, arrive as soon as
+  possible or later, live leak forecast, one FIRE button (a second click is needed to break the ROE),
+  assign or release guns and beams, and a short posture block (point defence self/area/off, main guns
+  auto/hold, ROE, decoys); per-weapon detail is folded away.
+- Less tedium: ▶▶ Next (N) runs until something happens; right-click menus on contacts (engage,
+  intercept, close to 500 km, telescope), own ships (plan, doctrine, evade, decoy, run cold) and empty
+  space (move here on fusion or kick); hotkeys T, E, I; routine log lines hidden by default.
+
 Next: mimic-plan balance, operational layer (D19), more navies and scenarios, multiplayer (WEGO).
 
 ## Session log
