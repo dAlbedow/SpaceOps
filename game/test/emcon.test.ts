@@ -1,7 +1,8 @@
 import { newWorld, replay } from '../src/core/scenario';
 import { step, serialize, deserialize, command, rehydrate } from '../src/core/sim';
 import { emconTick, heatBudget, seenAtRange, SNR_HALF, BREAK_SINK, lidarHeardRange, postureLabel } from '../src/core/emcon';
-import { shipSignature, NEI_SEARCH, ESM_FACTOR, LIDAR_REF } from '../src/core/sensors';
+import { shipSignature, NEI_SEARCH, ESM_FACTOR, LIDAR_REF, sensorsTick } from '../src/core/sensors';
+import { Rng } from '../src/core/rng';
 import { detectionProbability } from '../src/core/physics';
 import { hooks } from '../src/core/sim';
 import { Ship, World } from '../src/core/world';
@@ -149,4 +150,29 @@ test('replay with posture, rules and edge-on commands is exact', () => {
   runFor(a, 3600);
   const b = replay(13, 'B', 'shadow', a.orders, a.t);
   ok(serialize(a) === serialize(b), 'replayed state differs');
+});
+
+test('unresolved groups (flag): two hulls 500 m apart at 20,000 km are one contact until a telescope resolves them', () => {
+  const w = newWorld(5, 'B', 'shadow');
+  w.flags.unresolved = 1;
+  const o = blue(w);
+  for (const s of w.ships) if (s.side === 'B' && s !== o) s.sub.sensors = 0;
+  const reds = w.ships.filter((s) => s.side === 'R' && s.alive);
+  const [a, b] = reds;
+  for (const s of reds.slice(2)) s.p = add(o.p, [0, 0, 5e9]); // far away, out of the picture
+  const dir: V3 = [-1, 0, 0];
+  a.p = add(o.p, [dir[0] * 2e7, 0, 0]); b.p = add(a.p, [0, 500, 0]);
+  a.v = o.v; b.v = o.v;
+  const rng = new Rng(7);
+  w.tracks.B = {};
+  for (let i = 0; i < 4; i++) sensorsTick(w, rng);
+  const has = (s: Ship) => w.tracks.B[String(s.id)] !== undefined;
+  ok(has(a) !== has(b), `one contact, not two (a ${has(a)}, b ${has(b)})`);
+  const lead = has(a) ? a : b;
+  o.tele = lead.id;
+  for (let i = 0; i < 4; i++) sensorsTick(w, rng);
+  ok(has(a) && has(b), 'cued telescope splits them');
+  // with the flag off they are always two
+  const w2 = newWorld(5, 'B', 'shadow');
+  ok(!w2.flags.unresolved, 'off by default');
 });

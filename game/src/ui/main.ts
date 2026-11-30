@@ -77,7 +77,15 @@ let debriefShown = false;
 const interrupts: { t: number; why: string }[] = [];
 let lastAdvance = 300;
 
-function send(cmd: Command): void { host.send({ type: 'cmd', cmd }); }
+function send(cmd: Command): void {
+  // DARK warns (does not forbid) before anything that lights the kick stage
+  if (cmd.c === 'order' && S) {
+    const sh = S.ships.find((x) => x.id === cmd.ship);
+    const o = cmd.order as { type: string; drive?: string };
+    if (sh && sh.posture === 'dark' && (o.drive === 'kick' || o.type === 'evade')) toast(`${sh.name} is DARK: a kick burn is a bright plume, seen far across cislunar space`);
+  }
+  host.send({ type: 'cmd', cmd });
+}
 
 // ------------------------------------------------------------ frame transforms
 /** World (inertial, Earth-centred) to view frame: optionally co-rotating with the Moon. */
