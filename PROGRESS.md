@@ -1,20 +1,89 @@
 # Progress
 
-STATUS: NOT STARTED
+STATUS: M0 Python prototype done (82 tests pass); v0.3 TypeScript game playable (branch v0.2-typescript)
 
 ## Milestone M0: Python prototype
 
 Scope and gate are in the implementation plan, section 10. Decisions are in the design document, section 15.
 
-- [ ] Units, 3D dynamics, burns, rocket equation
-- [ ] Power and heat, radiators, heat sinks
-- [ ] Signatures, detection, light delay, tracking filter
-- [ ] EMCON states and cold-run clock
-- [ ] Missiles, point defense, salvo Monte Carlo (validate 58 / 24 / 7 percent leak figures)
-- [ ] Orbits, line-of-sight blocking, eclipse
-- [ ] Two-ship duel scenario and plots
-- [ ] Closed-form tests and exported test vectors
+- [x] Units, 3D dynamics, burns, rocket equation
+- [x] Power and heat, radiators, heat sinks
+- [x] Signatures, detection, light delay, tracking filter
+- [x] EMCON states and cold-run clock
+- [x] Missiles, point defense, salvo Monte Carlo (validate 58 / 24 / 7 percent leak figures)
+- [x] Orbits, line-of-sight blocking, eclipse
+- [x] Two-ship duel scenario and plots
+- [x] Closed-form tests and exported test vectors
+
+## v0.2: TypeScript game (`game/`)
+
+Decisions (28 Nov 2026, recorded in the project's decisions doc): TypeScript for everything; Python M0
+stays as the physics oracle (`proto/tools/export_vectors.py` -> `proto/vectors/m0_core.json`); 3-D maths,
+planar scenarios; renamed blocs (Atlantic Federation, Meridian Commonwealth); first scenario
+Lagrange Watch (cislunar); branch + pull request workflow.
+
+Done: deterministic maths and RNG; M0 physics port (all 46 vectors match); salvo leak model
+(58/24/7%); Earth-Moon theatre with Lagrange points; component ship designer; facing, zones,
+layered armour, subsystems; IR sensors with clutter, occultation, light delay, telescopes,
+lidar/ESM, strict identification; diffraction lasers with an ablation threshold, coilguns, kinetic
+missiles with seekers and decoys, point defence; two-drive pilot with continuous-thrust and Lambert
+transfers; doctrine AI with time-on-target strikes; three hidden plans; save/load/replay;
+side-bar interface (Ship, Plan, Fleet, Contacts, Salvo, Design, Objectives), worker simulation.
+
+v0.2.1 (29 Nov 2026): mass-driver launches use an escape-speed first guess and clear the Moon;
+terrain avoidance ignores a launch from the surface; missiles pace their cruise speed to a planned
+time on target; the screen plan fields two more Kestrels, concentrates on one ship and only closes
+once the defenders are hurt (or for a final assault from H+38); maneuver nodes on the map with
+prograde and normal drag handles, a post-burn path and closest approach to the selected contact;
+tracks use the M0 constant-velocity Kalman filter (passive sensors measure angles only, so a lone
+sensor cannot range a target and two at different bearings triangulate), drawn as error ellipses.
+
+Balance (9 AI-vs-AI games, seeds 1-3): Meridian 5, Atlantic 4 (screen 1-2, shadow 2-1, mimic 2-1
+for Meridian-Atlantic).
+
+Open issues: lasers dominate slow missiles at short range (balance depends on retarget time and
+decoys); Design edits apply to the next game only; long fusion burns at a node are previewed as
+impulsive.
+
+v0.3 (29 Nov 2026), more hands-on play in the vein of Aurora 4X and Children of a Dead Earth:
+- Turn-based time: +30 s / +5 min / +1 h / +6 h / +1 day run until the time is up or an interrupt
+  fires (new contact, missile launch, own ship hit, arrival or burn complete, kills/ROE/events), each
+  switchable in the Game window; Enter repeats the last turn. Continuous speeds remain.
+- Manual fire control (Fire tab): per-weapon modes (auto, manual target, point defence self, point
+  defence area 300 km, hold), target assignment, auto-decoy toggle, and time-on-target strikes across
+  several ships with a leak forecast.
+- Engagement planner (Plan tab): for intercept times from 30 min to 24 h, delta-v against the
+  drive's budget, passing speed, time each side spends inside the other's useful laser range, and
+  coilgun hit chance from the dodge cone; fast pass or standoff; commit as an order.
+- Tutorial scenario "First Watch" (10 h): frigate Halyard escorts the tanker Marigold into L1
+  against a boarding cutter and mass-driver drones, with a nine-step guide. Crisis ROE: an inspected
+  warship is only Hostile once it acts (kick burn, fire, or closing on a neutral dark).
+
+Balance after v0.3 (9 AI-vs-AI games): Atlantic 6, Meridian 3 (screen 1-2, shadow 2-1, mimic 0-3
+for Meridian-Atlantic): the mimic plan lost its edge and needs another pass.
+
+v0.3.1 (29 Nov 2026), feel and flow:
+- The plot is a combat information center: phosphor palette, NTDS-style symbols (friendly circle,
+  hostile diamond, unknown and suspect squares), two-line data blocks with range, closing speed and
+  track quality (decluttered), range rings and a bearing scale with a sensor sweep around the selected
+  ship, the Moon's occultation cone, a condition indicator (green, yellow, red), cursor bearing and
+  range, scanlines and vignette.
+- Threats tab replaces Contacts: contacts grouped (inbound missiles by target ship, hostile, suspect
+  and unknown, neutral, decoys), each card with closing speed, closest approach to the nearest ship we
+  protect, track quality and one-click actions (telescope, engage, intercept, center). The selected
+  contact or ship also shows as a card on the plot.
+- Engage tab replaces the Fire tab: pick shooters, set missile counts with − and +, arrive as soon as
+  possible or later, live leak forecast, one FIRE button (a second click is needed to break the ROE),
+  assign or release guns and beams, and a short posture block (point defence self/area/off, main guns
+  auto/hold, ROE, decoys); per-weapon detail is folded away.
+- Less tedium: ▶▶ Next (N) runs until something happens; right-click menus on contacts (engage,
+  intercept, close to 500 km, telescope), own ships (plan, doctrine, evade, decoy, run cold) and empty
+  space (move here on fusion or kick); hotkeys T, E, I; routine log lines hidden by default.
+
+Next: mimic-plan balance, operational layer (D19), more navies and scenarios, multiplayer (WEGO).
 
 ## Session log
 
-(none yet)
+- 2026-11-28: v0.2 TypeScript build (scaffold, core, UI, tests) on branch v0.2-typescript.
+- 2026-11-29: v0.2.1 (Moon-safe mass driver, time-on-target pacing, screen balance, map nodes, Kalman tracks).
+- 2026-11-29: v0.3 (turn-based time with interrupts, manual fire control, engagement planner, First Watch tutorial).
