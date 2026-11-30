@@ -3,11 +3,11 @@
  * with ZEM/PN guidance and IR seekers that can be fooled, point defence with engagement
  * channels and shot-look-shot. No nuclear warheads, no debris: missed munitions are removed.
  */
-import { laserIntensity, MISSILES, NAVIES, ABLATION_THRESHOLD } from './components';
+import { laserIntensity, MISSILES, NAVIES, ABLATION_THRESHOLD, missileNow, IMAGING_RANGE } from './components';
 import { armed, kineticHit, laserHit, presentedRadius } from './damage';
 import { atan2, PI, sqrt, wrapPi, abs, cos, sin } from './dmath';
 import { Rng } from './rng';
-import { losClear } from './sensors';
+import { losClear, LIDAR_REF } from './sensors';
 import { add, dist, dot, norm, scale, sub, unit, V3, clampLen } from './vec';
 import { Missile, Ship, Structure, Track, World } from './world';
 import { gravity } from './bodies';
@@ -113,7 +113,7 @@ export function weaponsTick(w: World, rng: Rng, s: Ship, dt: number, H: Hooks): 
         ws.dwell += dt;
         s.heat += (beam / def.eff - beam) * dt;
         s.lastFire = w.t;
-        if (m.fluence >= MISSILES[m.mtype].shieldJm2 * (m.dummy ? 0.2 : 1)) {
+        if (m.fluence >= missileNow(m.mtype, m.stage).shieldJm2 * (m.dummy && !MISSILES[m.mtype].dummyOnly ? 0.2 : 1)) {
           m.alive = false;
           stat(w, `pdLaser:${side}`); stat(w, `pdLaserKm:${side}`, dist(s.p, m.p) / 1e3);
           H.log(side, `${s.name} ${def.name} burned a ${MISSILES[m.mtype].name} at ${(dist(s.p, m.p) / 1e3).toFixed(0)} km`, 'info');
@@ -252,6 +252,7 @@ export function launchMissile(w: World, s: Ship, targetId: number, H: Hooks, tot
     id: w.nextId++, side: s.side as 'B' | 'R', mtype: cell.def.missile, launcher: s.id,
     p: add(s.p, scale([cos(ang), sin(ang), 0], s.der.radius + 30)), v: add(s.v, scale([cos(ang), sin(ang), 0], 60)),
     dv: M.dv, alive: true, target: targetId, aim: [...tr.p] as V3, aimV: [...tr.v] as V3, seeker: null, t0: w.t, fluence: 0, boost: 0, tot,
+    ...(M.dummyOnly ? { dummy: true } : {}),
   });
   s.lastFire = w.t;
   return true;
@@ -259,10 +260,20 @@ export function launchMissile(w: World, s: Ship, targetId: number, H: Hooks, tot
 
 interface SeekCand { id: number; p: V3; v: V3; I: number; kind: 'ship' | 'decoy' | 'struct' }
 
+/** Semi-active lidar: is a ship of `side` holding its lidar on this target? */
+export function illuminated(w: World, side: 'B' | 'R', tgt: Ship): boolean {
+  for (const f of w.ships) {
+    if (!f.alive || f.side !== side || !f.lidar || f.design.lidarW <= 0) continue;
+    const R = LIDAR_REF * sqrt(sqrt(f.design.lidarW / 1e6));
+    if (dist(f.p, tgt.p) < R && losClear(f.p, tgt.p, w.t)) return true;
+  }
+  return false;
+}
+
 export function missilesTick(w: World, rng: Rng, dt: number, H: Hooks, sig: (s: Ship, from: V3) => number): void {
   for (const m of w.missiles) {
     if (!m.alive) continue;
-    const M = MISSILES[m.mtype];
+    let M = missileNow(m.mtype, m.stage);
     const T = w.tracks[m.side];
     const tr = T[String(m.target)];
     if (tr) { m.aim = [...tr.p] as V3; m.aimV = [...tr.v] as V3; m.lost = 0; }
@@ -275,15 +286,21 @@ export function missilesTick(w: World, rng: Rng, dt: number, H: Hooks, sig: (s: 
     const rAim = dist(m.p, m.aim);
     if (rAim < 2.5e6) {
       const cands: SeekCand[] = [];
-      for (const s of w.ships) if (s.alive && s.side !== m.side) cands.push({ id: s.id, p: s.p, v: s.v, I: sig(s, m.p), kind: 'ship' });
-      for (const d of w.decoys) if (d.alive && d.side !== m.side) cands.push({ id: d.id, p: d.p, v: d.v, I: d.sig, kind: 'decoy' });
+      const kindS = M.seeker ?? 'ir';
+      for (const s of w.ships) if (s.alive && s.side !== m.side) {
+        if (kindS === 'sal' && !illuminated(w, m.side, s)) continue; // no lidar light on it: nothing to see
+        cands.push({ id: s.id, p: s.p, v: s.v, I: kindS === 'sal' ? 1e12 : sig(s, m.p), kind: 'ship' });
+      }
+      if (kindS !== 'sal') for (const d of w.decoys) if (d.alive && d.side !== m.side) cands.push({ id: d.id, p: d.p, v: d.v, I: d.sig, kind: 'decoy' });
       const aimDir = unit(sub(m.aim, m.p));
+      const fov = M.fov ?? 0.985;
       let best: SeekCand | null = null, bestI = 0;
       for (const c of cands) {
         const d = sub(c.p, m.p), r = norm(d);
         if (r > 3e6) continue;
+        if (kindS === 'imaging' && c.kind === 'decoy' && r < IMAGING_RANGE) continue; // resolved: not a ship
         const cosA = dot(unit(d), aimDir);
-        if (cosA < 0.985) continue; // 10 degree field of view around the aim point
+        if (cosA < fov) continue; // field of view around the aim point (default 10 degrees)
         if (!losClear(m.p, c.p, w.t)) continue;
         const snr = c.I / (r * r) / M.seekerNei;
         if (snr < 5) continue;
@@ -298,7 +315,8 @@ export function missilesTick(w: World, rng: Rng, dt: number, H: Hooks, sig: (s: 
     if (m.seeker != null) {
       const s = w.ships.find((x) => x.id === m.seeker && x.alive);
       const d = w.decoys.find((x) => x.id === m.seeker && x.alive);
-      if (s) { tp = s.p; tv = s.v; } else if (d) { tp = d.p; tv = d.v; } else m.seeker = null;
+      if (s && M.seeker === 'sal' && !illuminated(w, m.side, s)) m.seeker = null; // the light went out
+      else if (s) { tp = s.p; tv = s.v; } else if (d) { tp = d.p; tv = d.v; } else m.seeker = null;
     }
     // guidance
     const r = sub(tp, m.p), rv = sub(tv, m.v);
@@ -311,7 +329,9 @@ export function missilesTick(w: World, rng: Rng, dt: number, H: Hooks, sig: (s: 
     const sprint = R < 2.5e6 && !m.dummy;
     if (sprint && !m.released) {
       m.released = true;
-      for (let k = 0; k < 2; k++) {
+      // two-stage: the bus drops away; the kill vehicle goes on with its own delta-v
+      if (MISSILES[m.mtype].kv && !m.dummy) { m.stage = 2; M = missileNow(m.mtype, 2); m.dv = M.dv; }
+      for (let k = 0; k < (M.decoys ?? 2); k++) {
         const off: V3 = [rng.normal() * 30, rng.normal() * 30, 0];
         w.missiles.push({ ...m, id: w.nextId++, p: add(m.p, off), v: add(m.v, scale(off, 0.5)), dv: m.dv * 0.6, dummy: true, released: true, fluence: 0, aim: [...m.aim] as V3, aimV: [...m.aimV] as V3 });
       }
@@ -327,7 +347,11 @@ export function missilesTick(w: World, rng: Rng, dt: number, H: Hooks, sig: (s: 
       const zem = add(r, scale(rv, tgo));
       const zemPerp = sub(zem, scale(ur, dot(zem, ur)));
       const zp = norm(zemPerp);
-      if (sprint && !terminal && m.dv > M.dv * 0.1 && closing < M.dv) {
+      if (m.stage === 2) {
+        // kill vehicle: proportional navigation on the zero-effort miss, all of its delta-v for divert
+        const db = terminal ? 0.3 : Math.max(50, R * 1e-4);
+        if (zp > db) a = clampLen(scale(zemPerp, 3 / (tgo * tgo)), M.accel);
+      } else if (sprint && !terminal && m.dv > M.dv * 0.1 && closing < M.dv) {
         a = clampLen(add(scale(ur, M.accel * 0.6), clampLen(scale(zemPerp, 3 / (tgo * tgo)), M.accel * 0.6)), M.accel);
       } else if (!terminal && closing < vcT && m.dv > M.dv * 0.5) {
         // boost: build closing speed while steering out the predicted miss

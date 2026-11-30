@@ -7,7 +7,7 @@ import { startHost, Host } from './host';
 import type { OutMsg, Snapshot } from './engine';
 import { moonAngle, moonPos, lpoint, LPoint, gravity, SUN_DIR } from '../core/bodies';
 import { R_EARTH, R_MOON, R_GEO, G0 } from '../core/constants';
-import { DESIGNS, Design, derive, NAVIES, MISSILES, ZONES, ARMOUR, HULLS, KICK, Zone, ArmourKind, laserIntensity, ABLATION_THRESHOLD } from '../core/components';
+import { DESIGNS, Design, derive, NAVIES, MISSILES, MissileType, ZONES, ARMOUR, HULLS, KICK, Zone, ArmourKind, laserIntensity, ABLATION_THRESHOLD, IMAGING_RANGE } from '../core/components';
 import { COAS, CoaId } from '../core/scenario';
 import { identLabel } from '../core/sensors';
 import { closestApproach } from '../core/physics';
@@ -116,6 +116,11 @@ function fitView(): void {
   if (S?.scenario === 'escort') {
     const h = S.ships.find((x) => x.id === S!.flags.escortShip);
     if (h) { const [x, y] = toView(h.p); view.cx = x + 1.2e7; view.cy = y; view.scale = c.width / devicePixelRatio / 6e7; return; }
+  }
+  if (S?.scenario === 'taskforce') {
+    // Trojan Gate: centre on the relay at L4, about 90,000 km across
+    const relay = S.structs.find((x) => x.kind === 'depot');
+    if (relay) { const [x, y] = toView(relay.p); view.cx = x; view.cy = y; view.scale = Math.min(c.width / devicePixelRatio, c.height / devicePixelRatio) / 9e7; return; }
   }
   view.cx = 2.0e8; view.cy = 0;
   view.scale = Math.min(c.width / devicePixelRatio / 5.4e8, c.height / devicePixelRatio / 2.4e8);
@@ -862,7 +867,85 @@ function fireHTML(): string {
     <div class="row"><span class="lbl" style="width:84px">Decoys</span><span class="seg">${b('decoyAuto', '', s.autoDecoy, 'Auto')}</span><button data-act="decoy" ${s.decoys ? '' : 'disabled'}>Drop now (${s.decoys})</button></div>
     <details><summary class="sub">Per-weapon detail</summary>${weaponRows(s)}</details>`;
   })() : '<p class="sub">Select one of your ships for its weapon posture.</p>';
-  return `<h3>Engage</h3>${pick}${strike}${posture}`;
+  return `<h3>Engage</h3>${pick}${strike}${posture}${s ? weaponDataHTML(s, t) : ''}`;
+}
+
+/** Laser resistance (J/m^2) of a class's armour on one zone, for the burn-through estimate. */
+function zoneResist(cls: string, z: Zone): number {
+  const d = DESIGNS[cls];
+  return d ? d.armour[z].reduce((a, L) => a + L.t * ARMOUR[L.kind].rho * ARMOUR[L.kind].laser, 0) : 0;
+}
+const fSpot = (m: number) => m < 1 ? `${(m * 100).toFixed(m < 0.1 ? 1 : 0)} cm` : fD(m);
+const fSec = (x: number) => !isFinite(x) || x > 86400 ? 'never' : x < 1 ? '<1 s' : x < 120 ? `${x.toFixed(0)} s` : x < 7200 ? `${(x / 60).toFixed(0)} min` : `${(x / 3600).toFixed(1)} h`;
+let wdOpen: boolean | null = null; // the player's choice for the Weapons data panel (null: open when a contact is selected)
+const SEEKER_TXT: Record<string, string> = { ir: 'passive IR (decoys work)', imaging: 'imaging IR (sees through decoys inside 500 km)', sal: 'semi-active lidar (needs your lidar on the target)' };
+
+/**
+ * What every weapon of the selected ship can do, from the same physics the simulation uses:
+ * lasers by diffraction and the ablation threshold, coilguns by flight time and the dodge cone,
+ * flak by rounds in the window, missiles by their stages, seekers and decoys. With a contact
+ * selected, the numbers are worked out against it at its current range.
+ */
+function weaponDataHTML(s: Ship, t: Track | undefined): string {
+  const tech = NAVIES[S!.player].tech, enemy = S!.player === 'B' ? 'R' : 'B';
+  const R = t ? dist(s.p, t.p) : 0;
+  const known = t && DESIGNS[t.cls] ? t.cls : null;
+  const closing = t ? -(((t.v[0] - s.v[0]) * (t.p[0] - s.p[0]) + (t.v[1] - s.v[1]) * (t.p[1] - s.p[1])) / Math.max(1, R)) : 0;
+  const tKick = known ? derive(DESIGNS[known], NAVIES[enemy].tech).kickAccel : 15;
+  const tRad = known ? derive(DESIGNS[known], NAVIES[enemy].tech).radius : 15;
+  const enemyMissiles = [...new Set(Object.values(DESIGNS).filter((d) => (enemy === 'R') === ['Ridgeback', 'Kestrel', 'Mote', 'Cutter'].includes(d.cls)).flatMap((d) => d.weapons.filter((w) => w.kind === 'missiles').map((w) => (w as { missile: MissileType }).missile)))];
+  const rows: string[] = [];
+  for (const ws of s.weapons) {
+    const d = ws.def;
+    const hp = ws.hp < 0.4 ? ' <span class="bad">(disabled)</span>' : ws.hp < 0.75 ? ' <span class="warn">(damaged: half power)</span>' : '';
+    if (d.kind === 'laser') {
+      const beam = d.beamW * tech.laserBeam;
+      const at = (r: number) => laserIntensity(beam, d.lambda, d.aperture, r);
+      const spot = (r: number) => 1.22 * d.lambda * r / d.aperture + 40e-9 * r;
+      const reach = laserReach(beam, d.lambda, d.aperture);
+      const waste = beam / d.eff - beam;
+      const kill = (shield: number, r: number) => { const I = at(r) - ABLATION_THRESHOLD; return I > 0 ? shield / I : Infinity; };
+      const vsMsl = enemyMissiles.map((k) => { const M = MISSILES[k]; const sh = M.kv ? M.kv.shieldJm2 : M.shieldJm2; const rr = d.role === 'main' ? [1e6, 3e5] : [3e5, 1e5, 3e4]; return `${esc(M.name.split(' ')[0])}${M.kv ? ' KV' : ''}: ${rr.map((r) => `${fSec(kill(sh, r))} at ${(r / 1e3).toLocaleString("en-US")} km`).join(', ')}`; }).join('<br>');
+      let vsT = '';
+      if (t && t.kind === 'ship') {
+        const I = at(R), bow = known ? zoneResist(known, 'bow') : 0, side = known ? zoneResist(known, 'port') : 0;
+        vsT = `<dt>On T${t.id} now</dt><dd>${fW(I * 1e-6 * 1e6)}/m² at ${fD(R)} (spot ${fSpot(spot(R))})${I <= ABLATION_THRESHOLD ? ' — <span class="bad">below the ablation threshold: no effect</span>' : known ? ` · burns through its bow armour in ${fSec(bow / (I - ABLATION_THRESHOLD))}, its side in ${fSec(side / (I - ABLATION_THRESHOLD))}` : ' · class unknown: armour unknown'}</dd>`;
+      }
+      rows.push(`<div class="grp">${esc(d.name.toUpperCase())} · ${d.role === 'main' ? 'MAIN BEAM' : 'POINT DEFENCE'}${hp}</div><dl class="kv">
+        <dt>Beam</dt><dd>${fW(beam)} at ${(d.lambda * 1e9).toFixed(0)} nm, ${d.aperture} m mirror · ${(d.eff * 100).toFixed(0)}% efficient: ${fW(waste)} of waste heat into the sink while firing</dd>
+        <dt>Spot radius</dt><dd>${fSpot(spot(1e5))} at 100 km · ${fSpot(spot(1e6))} at 1,000 km · ${fSpot(spot(1e7))} at 10,000 km</dd>
+        <dt>Useful to</dt><dd>${fD(reach)} (beats the ${fW(ABLATION_THRESHOLD)}/m² re-radiation threshold by a useful margin)</dd>
+        <dt>Burn time per missile</dt><dd>${vsMsl || '—'}<div class="sub">Missiles close at 3–8 km/s: they cross the last 100 km in 15–30 s.</div></dd>${vsT}</dl>`);
+    } else if (d.kind === 'coilgun') {
+      const ke = 0.5 * d.slugKg * d.muzzle * d.muzzle;
+      const tof = (r: number) => r / Math.max(1, d.muzzle + Math.max(0, closing));
+      const cone = (r: number) => 0.5 * tKick * tof(r) * tof(r);
+      const hit = (r: number) => { const c = cone(r); return c < tRad ? 'high' : c < 4 * tRad ? 'fair' : c < 20 * tRad ? 'low' : 'very low'; };
+      rows.push(`<div class="grp">${esc(d.name.toUpperCase())} · SPINAL GUN${hp}</div><dl class="kv">
+        <dt>Slug</dt><dd>${d.slugKg} kg at ${fV(d.muzzle)}: ${(ke / 1e6).toFixed(0)} MJ (more with closing speed) · one every ${(1 / d.rof).toFixed(0)} s · ${ws.ammo} left</dd>
+        <dt>Aim</dt><dd>Fires only along the ship's axis: the whole ship turns to aim</dd>
+        <dt>Flight / dodge</dt><dd>${[1e5, 1e6, 3e6].map((r) => `${fD(r)}: ${fSec(tof(r))}, dodge cone ${fD(cone(r))} → ${hit(r)}`).join('<br>')}<div class="sub">Against ${known ? esc(known) : 'an unknown class'} (kick ${(tKick / G0).toFixed(1)} g, ${tRad.toFixed(0)} m across)${t ? `; closing ${fV(closing)}` : ''}</div></dd>
+        ${t && t.kind === 'ship' ? `<dt>On T${t.id} now</dt><dd>${fD(R)}: ${fSec(tof(R))} flight, dodge cone ${fD(cone(R))} → <b>${hit(R)}</b></dd>` : ''}</dl>`);
+    } else if (d.kind === 'flak') {
+      const win = (vc: number) => d.range / vc;
+      const pkill = (vc: number) => 1 - Math.pow(1 - d.pk, d.rof * win(vc));
+      rows.push(`<div class="grp">${esc(d.name.toUpperCase())} · CLOSE-IN FLAK${hp}</div><dl class="kv">
+        <dt>Rounds</dt><dd>${d.rof}/s, ${ws.ammo} left · range ${fD(d.range)} · ${(d.pk * 100).toFixed(0)}% per round</dd>
+        <dt>Per missile</dt><dd>${[3e3, 6e3, 10e3].map((vc) => `${fV(vc)} closing: ${win(vc).toFixed(0)} s in range, ${(pkill(vc) * 100).toFixed(0)}% kill`).join('<br>')}</dd></dl>`);
+    } else if (d.kind === 'missiles') {
+      const M = MISSILES[d.missile];
+      const vc = M.dv * 0.5;
+      const tofR = (r: number) => (r - Math.min(r, 2.5e6)) / vc + Math.min(r, 2.5e6) / (vc + 0.35 * M.dv) + 60;
+      rows.push(`<div class="grp">${esc(d.name.toUpperCase())} · ${esc(M.name.toUpperCase())}${hp}</div><dl class="kv">
+        <dt>Load</dt><dd>${ws.ammo} of ${d.cells} cells · ${M.mass} kg each · cost ${M.cost}</dd>
+        <dt>Flight</dt><dd>${fV(M.dv)} at ${(M.accel / G0).toFixed(0)} g${M.kv ? `, then a ${M.kv.mass} kg kill vehicle with ${fV(M.kv.dv)} at ${(M.kv.accel / G0).toFixed(0)} g for the end game` : ''} · ${fD(1e7)} in ${fSec(tofR(1e7))}, ${fD(2e7)} in ${fSec(tofR(2e7))}${t ? ` · T${t.id} in about ${fSec(tofR(R))}` : ''}</dd>
+        <dt>Warhead</dt><dd>${M.warhead === 'htk' ? 'hit-to-kill: must strike the hull' : M.warhead === 'frag' ? `${M.fragments} × ${M.fragKg * 1000} g fragments, bursts ${fD(M.fuze)} short: forgiving of aim, weak on armour` : 'none (decoy)'}</dd>
+        <dt>Seeker</dt><dd>${SEEKER_TXT[M.seeker ?? 'ir']} · ${Math.round(Math.acos(M.fov ?? 0.985) * 180 / Math.PI)}° field around the aim point${M.seeker === 'imaging' ? ` (resolves at ${fD(IMAGING_RANGE)})` : ''}</dd>
+        <dt>Defences</dt><dd>${(M.decoys ?? 2) ? `releases ${M.decoys ?? 2} decoys and sprints inside 2,500 km` : 'releases no decoys'} · nose shield ${((M.kv ? M.kv.shieldJm2 : M.shieldJm2) / 1e9).toFixed(1)} GJ/m²${M.kv ? ' (kill vehicle)' : ''}</dd>
+        ${M.note ? `<dt>Note</dt><dd class="sub">${esc(M.note)}</dd>` : ''}</dl>`);
+    }
+  }
+  return `<details class="wdata" ${wdOpen ?? !!t ? 'open' : ''}><summary><b>WEAPONS DATA · ${esc(s.name.toUpperCase())}</b>${t ? ` <span class="sub">vs T${t.id} at ${fD(R)}</span>` : ''}</summary>${rows.join('')}</details>`;
 }
 /** Range at which a laser still beats the ablation threshold by a useful margin (2e7 W/m^2). */
 function laserReach(beam: number, lambda: number, D: number): number {
@@ -889,6 +972,7 @@ function designHTML(): string {
   ${num('abow', 'Bow bulk armour', d.armour.bow.find((l) => l.kind === 'bulk')?.t ?? 0, 0.01, 'm')}${num('aside', 'Side bulk armour', d.armour.port.find((l) => l.kind === 'bulk')?.t ?? 0, 0.01, 'm')}
   ${main ? num('lp', 'Main laser beam', main.beamW, 0.5, 'MW', 1e6) + num('la', 'Main laser mirror', main.aperture, 0.1, 'm') : ''}
   ${num('tele', 'Telescope aperture', d.telescope, 0.1, 'm')}
+  ${d.weapons.map((w, i) => w.kind === 'missiles' ? `<div class="row"><span class="lbl" style="width:150px">${esc(w.name)}</span><select data-dz="mt${i}">${(Object.keys(MISSILES) as MissileType[]).map((k) => `<option value="${k}" ${k === w.missile ? 'selected' : ''}>${esc(MISSILES[k].name)}</option>`).join('')}</select> <input data-dz="mc${i}" type="number" step="1" min="0" value="${w.cells}" style="width:60px"> cells</div>` : '').join('')}
   <div class="row"><button data-act="dzReset">Reset class</button></div>
   <div id="dz-stats">${designStats(d, side)}</div>`;
 }
@@ -928,6 +1012,11 @@ function editDesign(field: string, val: string): void {
     case 'lp': for (const w of d.weapons) if (w.kind === 'laser' && w.role === 'main') w.beamW = Math.max(1e5, v * 1e6); break;
     case 'la': for (const w of d.weapons) if (w.kind === 'laser' && w.role === 'main') w.aperture = Math.max(0.2, v); break;
     case 'tele': d.telescope = Math.max(0.1, v); break;
+    default: {
+      const m = /^m([tc])(\d+)$/.exec(field);
+      const w = m ? d.weapons[Number(m[2])] : undefined;
+      if (m && w && w.kind === 'missiles') { if (m[1] === 't' && val in MISSILES) w.missile = val as MissileType; else if (m[1] === 'c') w.cells = Math.max(0, Math.min(60, Math.round(v))); }
+    }
   }
   customDesigns[designCls] = d;
   updateDesignStats();
@@ -958,8 +1047,9 @@ function objHTML(): string {
   ev.sort((a, b) => a[0] - b[0]);
   const tl = ev.slice(0, 14).map(([t, m]) => `<tr><td class="sub">${fT(t)}</td><td>${esc(m)}</td></tr>`).join('');
   const sc = S.score.detail.slice(-12).reverse().map((d) => `<tr><td class="sub">${fT(d.t)}</td><td style="color:${NAVIES[d.side].color}">${d.pts > 0 ? '+' : ''}${d.pts}</td><td>${esc(d.why)}</td></tr>`).join('');
-  return `<h3>Lagrange Watch</h3><p>${esc(S.brief)}</p>
-  <dl class="kv"><dt>Depot</dt><dd>${depot.hp.toFixed(0)}% · your armed ships within 5,000 km: ${near} · hostile: ${hostNear}</dd><dt>Control</dt><dd>${NAVIES.B.short} ${S.control.B} h · ${NAVIES.R.short} ${S.control.R} h</dd>
+  const tf = S.scenario === 'taskforce';
+  return `<h3>${tf ? 'Trojan Gate' : 'Lagrange Watch'}</h3><p>${esc(S.brief)}</p>
+  <dl class="kv"><dt>${tf ? 'Relay' : 'Depot'}</dt><dd>${tf ? '' : depot.hp.toFixed(0) + '% · '}your armed ships within 5,000 km: ${near} · hostile: ${hostNear}</dd><dt>Control</dt><dd>${NAVIES.B.short} ${S.control.B} h · ${NAVIES.R.short} ${S.control.R} h</dd>
   <dt>Time left</dt><dd>${((S.endT - S.t) / 3600).toFixed(1)} h</dd><dt>Score</dt><dd>${S.score.B} : ${S.score.R}</dd></dl>
   ${interrupts.length ? `<h3>Interrupts</h3><table>${interrupts.slice(0, 8).map((x) => `<tr><td class="sub">${fT(x.t)}</td><td>${esc(x.why)}</td></tr>`).join('')}</table>` : ''}
   <h3>Timeline (predicted)</h3><table>${tl}</table><h3>Recent scoring</h3><table>${sc}</table>`;
@@ -982,7 +1072,7 @@ function act(a: string, arg?: string): void {
     case 'selTrack': sel = { kind: 'track', id: Number(arg) }; renderPane(true); return;
     case 'speed': host.send({ type: 'speed', x: Number(arg) }); return;
   }
-  if (S.over && !['startTutorial', 'startLagrange', 'tutHide', 'centerOn', 'newGame', 'save', 'load', 'exportReplay', 'replay', 'dzReset'].includes(a)) return;
+  if (S.over && !['startTutorial', 'startLagrange', 'startTaskForce', 'tutHide', 'centerOn', 'newGame', 'save', 'load', 'exportReplay', 'replay', 'dzReset'].includes(a)) return;
   switch (a) {
     case 'doctrine': if (s) send({ c: 'order', ship: s.id, order: { type: 'doctrine' } }); break;
     case 'coast': if (s) send({ c: 'order', ship: s.id, order: { type: 'coast' } }); break;
@@ -1104,6 +1194,7 @@ function act(a: string, arg?: string): void {
     case 'tutPrev': tutStep = Math.max(0, tutStep - 1); renderPane(true); break;
     case 'startTutorial': startScenario('escort'); break;
     case 'startLagrange': startScenario('lagrange'); break;
+    case 'startTaskForce': startScenario('taskforce'); break;
     case 'newGame': newGame(); break;
     case 'save': host.send({ type: 'save' }); break;
     case 'exportReplay': host.send({ type: 'exportReplay' }); break;
@@ -1189,15 +1280,15 @@ function dbHTML(): string {
     const D = derive(d, side === 'N' ? { fusionSpecW: 40e3, sensorAperture: 1, missileCost: 1, droneCost: 1, laserBeam: 1, datalink: 'hub' } : NAVIES[side as 'B' | 'R'].tech);
     return `<tr><td><b>${d.cls}</b><div class="sub">${esc(d.role)}</div></td><td>${side === 'N' ? 'Civil' : NAVIES[side as 'B' | 'R'].short}</td><td>${(D.wetKg / 1e3).toFixed(0)} t</td><td>${fV(D.transitDv)}<div class="sub">${fG(D.transitAccel)}</div></td><td>${fV(D.kickDv)}<div class="sub">${fG(D.kickAccel)}</div></td><td>${D.laserKillZone ? fD(D.laserKillZone) : '—'}</td><td>${D.sigWarm.toExponential(1)}</td><td>${D.cost}</td></tr>`;
   }).join('');
-  const ms = Object.values(MISSILES).map((m) => `<tr><td>${m.name}</td><td>${m.mass} kg</td><td>${fV(m.dv)}</td><td>${(m.accel / G0).toFixed(0)} g</td><td>${m.warhead === 'htk' ? 'hit-to-kill' : `${m.fragments} × ${m.fragKg * 1000} g fragments`}</td><td>${(m.shieldJm2 / 1e9).toFixed(1)} GJ/m²</td></tr>`).join('');
+  const ms = Object.values(MISSILES).map((m) => `<tr><td>${m.name}<div class="sub">${esc(m.note ?? '')}</div></td><td>${m.mass} kg${m.kv ? ` + ${m.kv.mass} kg KV` : ''}</td><td>${fV(m.dv)}${m.kv ? ` + ${fV(m.kv.dv)}` : ''}</td><td>${(m.accel / G0).toFixed(0)} g${m.kv ? ` / ${(m.kv.accel / G0).toFixed(0)} g` : ''}</td><td>${m.warhead === 'htk' ? 'hit-to-kill' : m.warhead === 'frag' ? `${m.fragments} × ${m.fragKg * 1000} g fragments` : 'none (decoy)'}</td><td>${esc(SEEKER_TXT[m.seeker ?? 'ir'].split(' (')[0])}</td><td>${(m.shieldJm2 / 1e9).toFixed(1)} GJ/m²</td></tr>`).join('');
   return `<h3>Classes</h3><table><tr><th>Class</th><th>Navy</th><th>Mass</th><th>Transit</th><th>Kick</th><th>Laser zone</th><th>Warm IR (W/sr)</th><th>Cost</th></tr>${rows}</table>
-  <h3>Missiles (kinetic, no nuclear warheads)</h3><table><tr><th>Missile</th><th>Mass</th><th>Δv</th><th>Accel</th><th>Warhead</th><th>Nose shield</th></tr>${ms}</table>
+  <h3>Missiles (kinetic, no nuclear warheads)</h3><table><tr><th>Missile</th><th>Mass</th><th>Δv</th><th>Accel</th><th>Warhead</th><th>Seeker</th><th>Nose shield</th></tr>${ms}</table>
   <h3>Navies</h3>${(['B', 'R'] as const).map((k) => `<p><b style="color:${NAVIES[k].color}">${NAVIES[k].name}</b> — ${NAVIES[k].doctrine}. ${esc(NAVIES[k].blurb)}</p>`).join('')}
   <h3>Physics notes</h3><p class="sub">Laser spot radius 1.22 λR/D plus 40 nrad jitter; surfaces re-radiate below ${fW(ABLATION_THRESHOLD)}/m² so lasers lose effect with range. Coilgun dodge cone ½·a·t². IR detection range √(I / (SNR·NEI)); planetary disks add clutter (Earth ×20, Moon ×8), the Sun's glare ×300. Every observation is light-delayed.</p>`;
 }
 function gameHTML(): string {
   const seed = S?.seed ?? 1;
-  return `<h3>New game</h3><div class="row">Scenario <select id="g-scen"><option value="lagrange">Lagrange Watch (48 h)</option><option value="escort" ${S?.scenario === 'escort' ? 'selected' : ''}>Tutorial: First Watch (escort, 10 h)</option></select></div><div class="row">Seed <input id="g-seed" type="number" value="${seed}" style="width:90px"><button data-act="rndSeed">🎲</button></div>
+  return `<h3>New game</h3><div class="row">Scenario <select id="g-scen"><option value="lagrange">Lagrange Watch (48 h)</option><option value="taskforce" ${S?.scenario === 'taskforce' ? 'selected' : ''}>Trojan Gate: task-force battle (36 h)</option><option value="escort" ${S?.scenario === 'escort' ? 'selected' : ''}>Tutorial: First Watch (escort, 10 h)</option></select></div><div class="row">Seed <input id="g-seed" type="number" value="${seed}" style="width:90px"><button data-act="rndSeed">🎲</button></div>
   <div class="row">Play as <select id="g-side"><option value="B">${NAVIES.B.short} (defend)</option><option value="R">${NAVIES.R.short} (attack)</option></select></div>
   <div class="row">Meridian plan <select id="g-coa"><option value="">Hidden (random)</option>${Object.entries(COAS).map(([k, v]) => `<option value="${k}">${esc(v.name)}</option>`).join('')}</select></div>
   <p class="sub">Custom designs from the Design tab: ${Object.keys(customDesigns).length ? esc(Object.keys(customDesigns).join(', ')) : 'none'}.</p>
@@ -1209,14 +1300,14 @@ function gameHTML(): string {
   <div class="row"><button data-act="exportReplay" title="Seed plus your orders: replays exactly">Export replay</button><button data-act="replay">Watch replay…</button></div>
   <p class="sub">Engine: ${host.mode === 'worker' ? 'Web Worker' : 'main thread'} · deterministic maths, so a seed plus orders always replays the same battle.</p>`;
 }
-function startScenario(sc: 'escort' | 'lagrange'): void {
+function startScenario(sc: 'escort' | 'lagrange' | 'taskforce'): void {
   trails.clear(); sel = null; debriefShown = false; planPath = []; planResult = null; S = null; tutStep = 0; tutHidden = false; interrupts.length = 0; lastShipSel = null; lastTrackSel = null; engReport = null; node = null;
   host.send({ type: 'new', seed: Math.floor(Math.random() * 1e6), player: 'B', scenario: sc, designs: customDesigns });
   $('#ov').classList.remove('show');
   setTimeout(showBrief, 200);
 }
 function newGame(): void {
-  const scen = ((document.getElementById('g-scen') as HTMLSelectElement | null)?.value ?? 'lagrange') as 'escort' | 'lagrange';
+  const scen = ((document.getElementById('g-scen') as HTMLSelectElement | null)?.value ?? 'lagrange') as 'escort' | 'lagrange' | 'taskforce';
   tutStep = 0; tutHidden = false; interrupts.length = 0; lastShipSel = null; lastTrackSel = null; engReport = null; node = null;
   const seed = Number((document.getElementById('g-seed') as HTMLInputElement | null)?.value ?? Math.floor(Math.random() * 1e6));
   const player = ((document.getElementById('g-side') as HTMLSelectElement | null)?.value ?? 'B') as 'B' | 'R';
@@ -1231,7 +1322,7 @@ function showBrief(): void {
   if (!S) { setTimeout(showBrief, 100); return; }
   const ov = $('#ov');
   const tut = S.scenario === 'escort';
-  ov.innerHTML = `<div class="card"><h1>${tut ? 'First Watch' : 'Lagrange Watch'}</h1><p class="sub">SpaceOps v0.5 · ${tut ? 'tutorial · ' : ''}cislunar space, the 2250s · seed ${S.seed}</p>
+  ov.innerHTML = `<div class="card"><h1>${tut ? 'First Watch' : S.scenario === 'taskforce' ? 'Trojan Gate' : 'Lagrange Watch'}</h1><p class="sub">SpaceOps v0.6 · ${tut ? 'tutorial · ' : ''}cislunar space, the 2250s · seed ${S.seed}</p>
   <p>${esc(S.brief)}</p>
   <h2>How it works</h2><ul>
   <li>Time is <b>turn-based</b>: +30 s … +1 day run until the time is up or something happens (a new contact, a launch, a hit, an arrival). Continuous speeds are there too.</li>
@@ -1240,7 +1331,7 @@ function showBrief(): void {
   <li>The map is in the <b>rotating frame</b> (Earth–Moon line fixed), so L-points stand still. Contacts are light-delayed and uncertain; the Moon hides what is behind it.</li>
   <li><b>Range</b>: passive sensors measure angles, not range. A new contact's range is a guess from its brightness (a dark ship looks farther than it is). Get a real range by a second ship looking from another angle, by burning across the line of sight, by a lidar <b>ping</b> (L, heard by the enemy) or by assuming its class. Contact cards grade the <b>solution</b>: missiles fired on a poor one search in the wrong place.</li><li><b>Emissions</b>: every ship has a posture (D dark, Q quiet, A active, G battle). Deployed radiators and lidar can be seen or heard hundreds of thousands of km away; running dark fills the heat sink, which vents on its own at 90%. The Ship tab shows where each contact probably sees you.</li><li>Hold the depot within 5,000 km. Strict ROE: only contacts identified Hostile may be engaged.</li></ul>
   <p class="sub">Keys: Space pause · 1–6 speed · B side bar · Tab cycle ships · wheel zoom · drag pan · Shift-drag ruler · R rotating/inertial frame.</p>
-  <div class="row"><button class="big on" id="go">${tut ? 'Begin the tutorial' : 'Begin (paused)'}</button>${tut ? '<button data-act="startLagrange">Skip to Lagrange Watch</button>' : '<button data-act="startTutorial">Play the tutorial first</button>'}</div></div>`;
+  <div class="row"><button class="big on" id="go">${tut ? 'Begin the tutorial' : 'Begin (paused)'}</button>${tut ? '<button data-act="startLagrange">Skip to Lagrange Watch</button>' : '<button data-act="startTutorial">Play the tutorial first</button>'}${S.scenario === 'lagrange' ? '<button data-act="startTaskForce">Task-force battle: Trojan Gate</button>' : ''}</div></div>`;
   ov.classList.add('show');
   $('#go').onclick = () => { ov.classList.remove('show'); setTab(tut ? 'ship' : 'obj'); };
 }
@@ -1256,7 +1347,7 @@ function showDebrief(): void {
   const k = (x: string) => Math.round(st[x] ?? 0);
   const ov = $('#ov');
   ov.innerHTML = `<div class="card"><h1>After-action review</h1><p><b>${esc(S.result)}</b></p>
-  ${S.scenario === 'escort' ? '<p>First Watch: you escorted Marigold against a boarding cutter. Try Lagrange Watch next (Game → New game).</p>' : ''}<p ${S.scenario === 'escort' ? 'hidden' : ''}>The Meridian plan was: <b>${esc(COAS[S.coa as CoaId]?.name ?? S.coa)}</b>. ${P === 'B' ? `Your intelligence said: ${esc(COAS[S.intel as CoaId]?.name ?? '')}${S.intel === S.coa ? ' (correct)' : ' (wrong)'}.` : ''}</p>
+  ${S.scenario === 'escort' ? '<p>First Watch: you escorted Marigold against a boarding cutter. Try Lagrange Watch next (Game → New game).</p>' : ''}<p ${S.scenario !== 'lagrange' ? 'hidden' : ''}>The Meridian plan was: <b>${esc(COAS[S.coa as CoaId]?.name ?? S.coa)}</b>. ${P === 'B' ? `Your intelligence said: ${esc(COAS[S.intel as CoaId]?.name ?? '')}${S.intel === S.coa ? ' (correct)' : ' (wrong)'}.` : ''}</p>
   <h2>Truth vs picture</h2><table><tr><th>Enemy ship</th><th>Class</th><th>Fate</th><th>What you believed at the end</th></tr>${rows}</table>
   <h2>Exchange</h2><p>Missiles launched: ${NAVIES.B.short} ${k('launch:B:lance') + k('launch:B:sparrow')}, ${NAVIES.R.short} ${k('launch:R:lance') + k('launch:R:sparrow')}. Missiles and decoys killed by point defence: ${NAVIES.B.short} ${k('pdLaser:B') + k('flak:B')}, ${NAVIES.R.short} ${k('pdLaser:R') + k('flak:R')}. Hits: ${NAVIES.B.short} ${k('htk:B') + k('frag:B') + k('slugHit:B')}, ${NAVIES.R.short} ${k('htk:R') + k('frag:R') + k('slugHit:R')}.</p>
   <h2>Scoring</h2><table>${S.score.detail.filter((d) => Math.abs(d.pts) > 10).map((d) => `<tr><td class="sub">${fT(d.t)}</td><td style="color:${NAVIES[d.side].color}">${d.pts > 0 ? '+' : ''}${d.pts}</td><td>${esc(d.why)}</td></tr>`).join('')}</table>
@@ -1381,6 +1472,7 @@ function setupInput(): void {
     if (el.id === 'nd-d') node.drive = el.value as DriveSel;
     const r = document.getElementById('nd-res'); if (r) r.innerHTML = nodeReadout();
   });
+  document.addEventListener('toggle', (e) => { const el = e.target as HTMLDetailsElement; if (el.classList?.contains('wdata')) wdOpen = el.open; }, true);
   document.addEventListener('change', (e) => {
     const el = e.target as HTMLInputElement;
     if (el.dataset.assume && S && el.value) {

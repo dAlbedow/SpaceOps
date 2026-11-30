@@ -125,3 +125,26 @@ Next: mimic-plan balance, operational layer (D19), more navies and scenarios, mu
 - Found, not changed: in a clean 1-on-1 the good-solution missiles lock but miss in the terminal phase (closing speed
   low after a long coast). Worth a look in v0.6/v0.8 balance.
 - Next: v0.6 Deception (decoy drones with fake signatures, transponder spoofing, ESM intercepts).
+
+## v0.6 Weapons and task forces (done, branch v0.6-weapons-taskforce)
+- 2026-11-30: Engage tab "Weapons data" for every weapon of the selected ship, from the simulation's own physics:
+  lasers (beam, waste heat, spot radius, useful reach, burn time per enemy missile type, and vs the selected contact:
+  intensity, ablation check, armour burn-through by zone), coilguns (slug energy, flight time, dodge cone vs the
+  contact's class), flak (kill odds by closing speed), missiles (stages, flight times, warhead, seeker, decoys, shield).
+  Remembers open/closed. Designer can change missile type and cells; database lists seekers and kill vehicles.
+- Missile variants (components.ts MissileSpec): Glaive two-stage (bus drops at the sprint; 120 kg kill vehicle keeps
+  2.5 km/s for proportional navigation), Pike imaging-IR (ignores decoys inside 500 km, 5 deg field), Harrier
+  semi-active lidar (needs a friendly lidar on the target; ignores IR decoys), Wisp decoy missile (no warhead, plume
+  like a Lance). Lance and Sparrow unchanged (state hash identical in both sensor modes).
+  Duel tests: crossing target Lance 0/4 hits vs Glaive 4/4; through decoys Lance 0 vs Pike 1; Harrier 0 locks dark,
+  4/4 illuminated; Wisp tracked as missiles, no damage. Root cause of Lance terminal misses: it spends its reserve on
+  the sprint and reaches the last minute with ~530 m/s, short of the ~1,300 m/s needed to correct a 40 km drift.
+- Scenario "Trojan Gate" (newTaskForce): Atlantic TF Halberd (3 Constellation incl. Resolute with Glaives, 4 Halyard
+  with Pike/Lance/Wisp, 2 Watchman) vs Meridian TF Monsoon (3 Ridgeback incl. Kaiping with Harriers, 2 Kestrel plus a
+  random third Kestrel or fourth Ridgeback, 6 Motes) converging on the no-strike Trojan Relay at L4. Role 'converge';
+  both sides use coordinated fire control here. 36 h; hourly relay control (15), end hold (200), kills by value.
+  Headless seeds 1-6: Atlantic 3, Meridian 2, draw 1 (the random fourth Meridian ship decides much of it).
+  `node scripts/test.mjs --only tournament-tf` (seeds 2, 3: one win each). Map opens centred on L4.
+- Notes: the transfer autopilot brakes hard from a 1.2 km/s start (setup fitted to it, not changed). Lance terminal
+  behaviour deliberately left as is (balance); a Lance fix would be a v0.8 balance item.
+- Next: v0.6 Deception from the roadmap (decoy drones with fake signatures, transponder spoofing, ESM intercepts).

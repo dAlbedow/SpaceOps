@@ -3,14 +3,14 @@
  * propellant depot; a Meridian Commonwealth force has massed around the Moon. Red picks one of
  * three hidden plans; Blue's briefing is right about it 70% of the time.
  */
-import { lpoint, N_MOON, railState, Rail } from './bodies';
+import { lpoint, N_MOON, railState, Rail, moonPos } from './bodies';
 import { A_MOON, R_GEO } from './constants';
-import { DESIGNS, Design, NAVIES } from './components';
+import { DESIGNS, Design, NAVIES, MISSILES, MissileType } from './components';
 import { lambert } from './lambert';
 import { Rng } from './rng';
 import { makeShip, VERSION, command, step } from './sim';
 import { setMoteSpawner } from './ai';
-import { add, V3 } from './vec';
+import { add, scale, sub, unit, V3 } from './vec';
 import { Structure, World, Ship } from './world';
 import { cos, sin, atan2 } from './dmath';
 import { escortBriefing } from './escortRules';
@@ -146,6 +146,7 @@ setMoteSpawner((w: World, p: V3, v: V3, k: number) => {
 
 export function briefing(w: World, side: 'B' | 'R'): string {
   if (w.scenario === 'escort') return escortBriefing(w);
+  if (w.scenario === 'taskforce') return taskForceBriefing(side);
   const c = COAS[w.intel as CoaId];
   if (side === 'B') {
     return `You command the ${NAVIES.B.name}. Hold the Waypoint propellant depot at Earth-Moon L1 for 48 hours. ` +
@@ -162,7 +163,7 @@ export function briefing(w: World, side: 'B' | 'R'): string {
 
 /** Rebuild a battle from its seed and the player's logged orders (shareable replays). */
 export function replay(seed: number, player: 'B' | 'R', coa: CoaId, orders: World['orders'], untilT: number, scenario: World['scenario'] = 'lagrange', classic = !AO_DEFAULT): World {
-  const w = scenario === 'escort' ? newEscort(seed, classic) : newWorld(seed, player, coa, classic);
+  const w = scenario === 'escort' ? newEscort(seed, classic) : scenario === 'taskforce' ? newTaskForce(seed, player, classic) : newWorld(seed, player, coa, classic);
   let i = 0;
   const apply = () => { while (i < orders.length && orders[i].t <= w.t) { const o = orders[i++]; command(w, o.side, o.cmd, true); } };
   apply();
@@ -214,4 +215,94 @@ export function newEscort(seed: number, classic = !AO_DEFAULT): World {
   w.flags.terminal = term.id; w.flags.marigold = fr.id; w.flags.escortShip = h.id; w.flags.cutter = c.id;
   w.rng = rng.state();
   return w;
+}
+
+// ------------------------------------------------------------ task-force battle: Trojan Gate
+/**
+ * "Trojan Gate": two task forces converge on the Trojan Relay at Earth-Moon L4, a neutral
+ * communications and propellant node both sides want. No hidden plan: the contest is the meeting
+ * engagement itself. Atlantic: 3 Constellation, 4 Halyard, 2 Watchman pickets, mixed missiles
+ * (Glaive two-stage, Pike imaging, Wisp decoys). Meridian: 3-4 Ridgeback, 2-3 Kestrel, 6 Mote drones,
+ * Sparrow and Harrier missiles. Control of the relay scores by the hour; kills score by cost.
+ */
+export const TF_HOURS = 36;
+const withMissiles = (d: Design, cls: string, swap: Partial<Record<string, MissileType>>, cells?: number): Design => ({
+  ...d, cls,
+  weapons: d.weapons.map((x) => x.kind === 'missiles' ? { ...x, missile: swap[x.missile] ?? x.missile, cells: cells ?? x.cells, name: `${MISSILES[swap[x.missile] ?? x.missile].name.split(' ')[0]} cells` } : x),
+});
+
+export function newTaskForce(seed: number, player: 'B' | 'R' = 'B', classic = !AO_DEFAULT): World {
+  const rng = new Rng(seed ^ 0x7a5c);
+  const w: World = {
+    version: VERSION, scenario: 'taskforce', seed, t: 0, dt: 10, rng: [0, 0, 0, 0], nextId: 1,
+    ships: [], missiles: [], slugs: [], decoys: [], structs: [],
+    tracks: { B: {}, R: {} }, log: [], score: { B: 0, R: 0, detail: [] },
+    coa: 'taskforce', intel: 'taskforce', player, over: false, result: '', events: [], control: { B: 0, R: 0 },
+    endT: TF_HOURS * 3600, orders: [], lastSensor: 0, flags: classic ? {} : { ao: 1 }, stats: {}, sched: [],
+  };
+  const relay = structure(w, 'N', 'Trojan Relay (L4)', 'depot', { kind: 'lpoint', point: 'L4' }, true, 300);
+  w.flags.relay = relay.id;
+  const [l4p, l4v] = lpoint('L4', 0);
+  // from L4 the Earth and the Moon are only 60 degrees apart: Monsoon comes from the Moon side,
+  // Halberd from directly opposite (it swung out from a high Earth orbit)
+  const toMoon = unit(sub(moonPos(0), l4p)), toEarth = scale(toMoon, -1);
+  const perp = (u: V3): V3 => [-u[1], u[0], 0];
+  // both forces start about 35,000 km out, closing on L4 at 600 m/s; the autopilots brake for the arrival
+  const start = (dir: V3, along: number, across: number): [V3, V3] => {
+    const p = add(l4p, add(scale(dir, along), scale(perp(dir), across)));
+    return [p, add(l4v, scale(dir, -600))];
+  };
+  const go = (s: Ship, dir: V3, standoff: number, across: number, hours: number) => {
+    s.station = { kind: 'ent', id: relay.id, offset: add(scale(dir, standoff), scale(perp(dir), across)) };
+    s.goT = 0; s.arriveT = (hours + rng.range(-1.5, 1.5)) * 3600;
+  };
+  // ---- Atlantic Task Force Halberd (from the far side of L4)
+  const consG = withMissiles(DESIGNS.Constellation, 'Constellation', { lance: 'glaive' }, 8);
+  const consW = withMissiles(DESIGNS.Constellation, 'Constellation', { lance: 'lance' }, 8);
+  const halP = withMissiles(DESIGNS.Halyard, 'Halyard', { lance: 'pike' });
+  const halW = withMissiles(DESIGNS.Halyard, 'Halyard', { lance: 'wisp' }, 10);
+  const blue: [Design, string, number][] = [[consG, 'Resolute', 0], [consW, 'Constellation', 1], [consW, 'Sentinel', 2], [halP, 'Halyard', 3], [halP, 'Lanyard', 4], [DESIGNS.Halyard, 'Bowline', 5], [halW, 'Ratline', 6]];
+  for (const [d, name, i] of blue) {
+    const across = (i - 3) * 6e5;
+    const s = makeShip(w, d, 'B', name, start(toEarth, 3.5e7 + (i % 2) * 1e6, across)[0], start(toEarth, 3.5e7, across)[1], 'converge', Math.PI);
+    go(s, toEarth, 2.5e6 + (i % 3) * 5e5, across, 13);
+  }
+  for (const [k, name] of [[-1, 'Picket Port'], [1, 'Picket Starboard']] as [number, string][]) {
+    const s = makeShip(w, DESIGNS.Watchman, 'B', name, ...start(toEarth, 3e7, k * 1.5e7), 'converge', Math.PI);
+    go(s, toEarth, 8e6, k * 1.5e7, 10);
+  }
+  // ---- Meridian Task Force Monsoon (from the Moon side)
+  const ridH = withMissiles(DESIGNS.Ridgeback, 'Ridgeback', { sparrow: 'harrier' });
+  const red: [Design, string, number][] = [[DESIGNS.Ridgeback, 'Ridgeback Huaiyang', 0], [ridH, 'Ridgeback Kaiping', 1], [DESIGNS.Ridgeback, 'Ridgeback Tengchong', 2],
+    [DESIGNS.Kestrel, 'Kestrel Baima', 3], [DESIGNS.Kestrel, 'Kestrel Qingyun', 4]];
+  // the order of battle varies: a third barge, or a fourth destroyer
+  if (rng.chance(0.5)) red.push([DESIGNS.Kestrel, 'Kestrel Wuyi', 5]); else red.push([DESIGNS.Ridgeback, 'Ridgeback Lushan', 5]);
+  for (const [d, name, i] of red) {
+    const across = (i - 3) * 6e5;
+    const s = makeShip(w, d, 'R', name, start(toMoon, 3.5e7 + (i % 2) * 1e6, across)[0], start(toMoon, 3.5e7, across)[1], 'converge', 0);
+    go(s, toMoon, (d.cls === 'Kestrel' ? 6e6 : 2.5e6) + (i % 2) * 5e5, across, d.cls === 'Kestrel' ? 14 : 12.5);
+  }
+  for (let k = 0; k < 6; k++) {
+    const across = (k - 2.5) * 1.5e6;
+    const s = makeShip(w, DESIGNS.Mote, 'R', `Mote ${String(k + 1).padStart(2, '0')}`, ...start(toMoon, 3.2e7, across), 'converge', 0);
+    s.radiators = false;
+    go(s, toMoon, -2e6, across, 11); // the drone screen pushes past the relay toward the Atlantic side
+  }
+  // ---- neutral traffic through the relay
+  for (const [name, off, h] of [['Freighter Kerguelen', 5e7, 9], ['Freighter Tasman', -4e7, 16]] as [string, number, number][]) {
+    const s = makeShip(w, DESIGNS.Freighter, 'N', name, ...start(perp(toEarth), off, 0), 'civil', 0);
+    s.transponder = name; s.dest = relay.id; s.arriveT = (h + rng.range(-1, 1)) * 3600;
+  }
+  w.events.push({ t: rng.range(3, 10) * 3600, done: false, kind: 'fault' });
+  w.rng = rng.state();
+  return w;
+}
+
+function taskForceBriefing(side: 'B' | 'R'): string {
+  const common = `Both task forces are converging on the Trojan Relay at Earth-Moon L4, a neutral node (no-strike), : missile exchanges begin around H+12 and the forces reach laser range around H+24. ` +
+    `Control of the relay (armed ships within 5,000 km and the other side's none) scores every hour; kills score by the value of what is destroyed. ${TF_HOURS} hours. ` +
+    `Strict identification rules and neutral freighters on the relay lanes.`;
+  return side === 'B'
+    ? `You command Atlantic Task Force Halberd: Resolute, Constellation and Sentinel (laser cruisers; Resolute carries Glaive two-stage missiles), Halyard and Lanyard (Pike imaging-seeker missiles), Bowline (Lances), Ratline (Wisp decoy missiles to draw fire), and two Watchman pickets out on the flanks. Meridian Task Force Monsoon (three or four Ridgebacks, two or three Kestrel missile barges, a screen of Mote drones) comes from the Moon side. ${common}`
+    : `You command Meridian Task Force Monsoon: three Ridgeback laser destroyers (Kaiping carries Harrier semi-active missiles: keep a lidar on the target), two Kestrel missile barges, a third barge or a fourth destroyer, and six Mote drones as a forward screen. Atlantic Task Force Halberd (three Constellations, four Halyards, two pickets; Glaive, Pike and Wisp missiles reported) comes from the far side of L4. ${common}`;
 }

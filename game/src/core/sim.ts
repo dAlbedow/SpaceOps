@@ -18,7 +18,7 @@ import { escortObjectives } from './escortRules';
 import { emconDefaults, emconTick, setPosture, DEFAULT_RULES } from './emcon';
 import { assumeClass } from './solution';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.6.0';
 export const DEPOT_RADIUS = 5e6; // m: armed presence within this range controls the depot
 
 export function makeShip(w: World, design: Design, side: Side, name: string, p: V3, v: V3, role: string, heading = 0): Ship {
@@ -229,6 +229,7 @@ function objectives(w: World): void {
     });
     return;
   }
+  if (w.scenario === 'taskforce') { taskForceObjectives(w); return; }
   const depot = w.structs.find((x) => x.kind === 'depot')!;
   const hour = Math.floor(w.t / 3600);
   if (hour !== Math.floor((w.t - w.dt) / 3600)) {
@@ -241,6 +242,32 @@ function objectives(w: World): void {
   const rAlive = w.ships.some((s) => s.side === 'R' && (armed(s) || s.order.type !== 'doctrine' && mobile(s)));
   const rStrike = w.ships.some((s) => s.side === 'R' && armed(s) && s.cls !== 'Mote');
   if (w.t >= w.endT || !bAlive || (!rStrike && !w.missiles.some((m) => m.side === 'R')) || depot.hp <= 25) finish(w, bAlive, rAlive || rStrike);
+}
+
+/** Trojan Gate: hourly control of the relay, kills by value; ends at the time limit or when one side cannot fight. */
+function taskForceObjectives(w: World): void {
+  const relay = w.structs.find((x) => x.kind === 'depot')!;
+  const hour = Math.floor(w.t / 3600);
+  const near = (side: 'B' | 'R') => w.ships.some((s) => s.side === side && armed(s) && s.cls !== 'Mote' && dist(s.p, relay.p) < DEPOT_RADIUS);
+  if (hour !== Math.floor((w.t - w.dt) / 3600)) {
+    const b = near('B'), r = near('R');
+    if (b && !r) { w.control.B++; addScore(w, 'B', 15, 'Relay controlled for an hour'); }
+    if (r && !b) { w.control.R++; addScore(w, 'R', 15, 'Relay controlled for an hour'); }
+  }
+  const bAlive = w.ships.some((s) => s.side === 'B' && armed(s) && s.cls !== 'Watchman');
+  const rAlive = w.ships.some((s) => s.side === 'R' && armed(s) && s.cls !== 'Mote');
+  if (w.over || !(w.t >= w.endT || !bAlive || !rAlive)) return;
+  const b = near('B'), r = near('R');
+  let why = b && !r ? 'Task Force Halberd holds the Trojan Relay.' : r && !b ? 'Task Force Monsoon holds the Trojan Relay.' : b && r ? 'The relay is contested.' : 'Neither side holds the relay.';
+  if (b && !r) addScore(w, 'B', 200, 'Relay held at the end');
+  if (r && !b) addScore(w, 'R', 200, 'Relay held at the end');
+  if (!bAlive) why += ' Task Force Halberd can no longer fight.';
+  if (!rAlive) why += ' Task Force Monsoon can no longer fight.';
+  const d = w.score.B - w.score.R;
+  const winner = d > 150 ? 'Atlantic Federation victory' : d < -150 ? 'Meridian Commonwealth victory' : 'Draw';
+  w.over = true;
+  w.result = `${winner} (${w.score.B} : ${w.score.R}). ${why}`;
+  w.log.push({ t: w.t, side: 'all', msg: `Scenario over: ${w.result}`, kind: 'event' });
 }
 
 export function finish(w: World, bAlive: boolean, rAlive: boolean): void {

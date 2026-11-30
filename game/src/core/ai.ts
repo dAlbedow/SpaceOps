@@ -6,7 +6,7 @@
  * Atlantic Federation: Needle + Wall (pickets triangulate, a laser wall holds the depot).
  * Meridian Commonwealth: Swarm + Salvo (mass-driver drones, missile barges, a hidden plan).
  */
-import { MISSILES } from './components';
+import { MISSILES, MissileType } from './components';
 import { armed } from './damage';
 import { dist, norm, sub, V3, unit, add, scale } from './vec';
 import { inboundMissiles, launchMissile, Hooks } from './combat';
@@ -37,9 +37,11 @@ export function doctrine(w: World, rng: Rng): void {
       case 'swarm': swarm(w, s, H); break;
       case 'escort': escort(w, s, H); break;
       case 'cutter': cutter(w, s, H); break;
+      case 'converge': converge(w, s, H); break;
     }
   }
   fireControl(w, 'R');
+  if (w.scenario === 'taskforce') fireControl(w, 'B'); // a task-force commander coordinates strikes too
   massDriver(w);
 }
 
@@ -65,7 +67,7 @@ function fireControl(w: World, side: 'B' | 'R'): void {
   for (const s of shooters) {
     const cells = s.weapons.filter((x) => x.def.kind === 'missiles' && x.ammo > 0 && x.hp > 0.3);
     const ammo = cells.reduce((a, c) => a + c.ammo, 0);
-    const M = MISSILES[(cells[0].def as { missile: 'lance' | 'sparrow' }).missile];
+    const M = MISSILES[(cells[0].def as { missile: MissileType }).missile];
     const maxR = s.cls === 'Kestrel' ? 3e7 : 2e7;
     const inRange = targets.filter((t) => dist(s.p, t.p) <= maxR);
     if (!inRange.length) continue;
@@ -188,6 +190,17 @@ function defend(w: World, s: Ship, H: Hooks): void {
     }
   }
   if (s.auto.type !== 'hold' || s.auto.ref.kind !== 'lpoint' && s.auto.ref.kind !== 'ent') s.auto = stationOrder(s);
+}
+
+/** Task force: fly to the assigned station off the objective, arriving on time, then hold it and fight. */
+function converge(w: World, s: Ship, H: Hooks): void {
+  if (!s.station) { s.role = 'defend'; return; }
+  if (s.phase !== 'transit') {
+    s.auto = planTransfer(w, s, s.station, Math.max(2, ((s.arriveT ?? w.t + 12 * 3600) - w.t) / 3600), 'transit').order;
+    s.phase = 'transit';
+  }
+  if (s.auto.type === 'hold') { s.role = s.weapons.length ? 'defend' : 'picket'; s.phase = s.role; }
+  salvo(w, s, H, 2e7, s.cls === 'Constellation' ? 4 : 3);
 }
 
 function picket(w: World, s: Ship): void {

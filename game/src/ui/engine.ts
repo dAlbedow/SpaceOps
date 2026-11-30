@@ -2,7 +2,7 @@
  * The simulation host. Runs inside a Web Worker (or on the main thread when workers are not
  * available) and talks to the interface only through messages: commands in, snapshots out.
  */
-import { newWorld, newEscort, briefing, replay, COAS, CoaId } from '../core/scenario';
+import { newWorld, newEscort, newTaskForce, briefing, replay, COAS, CoaId } from '../core/scenario';
 import { heatBudget, HeatBudget, lidarHeardRange, postureLabel, seenAt } from '../core/emcon';
 import { dist } from '../core/vec';
 import { solutionOf, Solution } from '../core/solution';
@@ -16,7 +16,7 @@ import { V3 } from '../core/vec';
 import { engagementPlan, EngageReport } from '../core/engage';
 
 export type InMsg =
-  | { type: 'new'; seed: number; player: 'B' | 'R'; coa?: CoaId; designs?: Record<string, Design>; scenario?: 'lagrange' | 'escort'; classic?: boolean }
+  | { type: 'new'; seed: number; player: 'B' | 'R'; coa?: CoaId; designs?: Record<string, Design>; scenario?: 'lagrange' | 'escort' | 'taskforce'; classic?: boolean }
   | { type: 'speed'; x: number }
   | { type: 'advance'; seconds: number }
   | { type: 'irq'; settings: Irq }
@@ -76,7 +76,7 @@ export class Engine {
       switch (m.type) {
         case 'new': {
           if (m.designs) for (const [k, d] of Object.entries(m.designs)) DESIGNS[k] = d;
-          this.w = m.scenario === 'escort' ? newEscort(m.seed, !!m.classic) : newWorld(m.seed, m.player, m.coa, !!m.classic);
+          this.w = m.scenario === 'escort' ? newEscort(m.seed, !!m.classic) : m.scenario === 'taskforce' ? newTaskForce(m.seed, m.player, !!m.classic) : newWorld(m.seed, m.player, m.coa, !!m.classic);
           this.speed = 0; this.advanceTo = null; this.seenHostile.clear(); this.prevOrders.clear(); this.prevHull.clear(); this.prime(); this.snap(); break;
         }
         case 'speed': this.speed = m.x; this.advanceTo = null; this.snap(); break;

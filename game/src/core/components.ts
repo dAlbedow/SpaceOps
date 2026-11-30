@@ -38,15 +38,54 @@ export type WeaponDef =
   | { kind: 'flak'; name: string; range: number; pk: number; rof: number; ammo: number }
   | { kind: 'missiles'; name: string; cells: number; missile: MissileType };
 
-export type MissileType = 'lance' | 'sparrow';
-/** Kinetic missiles (no nuclear warheads). */
-export const MISSILES: Record<MissileType, {
-  name: string; mass: number; dv: number; accel: number; ve: number; warhead: 'htk' | 'frag';
+export type MissileType = 'lance' | 'sparrow' | 'glaive' | 'pike' | 'harrier' | 'wisp';
+/**
+ * Seekers. 'ir': passive infrared, locks the brightest thing near the aim point (decoys work).
+ * 'imaging': imaging infrared, narrower field; inside IMAGING_RANGE it resolves shape and ignores
+ * decoys. 'sal': semi-active lidar, homes on lidar light reflected from the target; it needs a
+ * friendly ship illuminating the target with its lidar (which the enemy hears), and IR decoys
+ * do not fool it.
+ */
+export type SeekerKind = 'ir' | 'imaging' | 'sal';
+export const IMAGING_RANGE = 5e5; // m: imaging seekers see through decoys inside this range
+export interface MissileSpec {
+  name: string; mass: number; dv: number; accel: number; ve: number; warhead: 'htk' | 'frag' | 'none';
   shieldJm2: number; hp: number; fragments: number; fragKg: number; seekerNei: number; cost: number; fuze: number;
-}> = {
-  lance: { name: 'Lance hit-to-kill', mass: 450, dv: 6000, accel: 20 * G0, ve: 4500, warhead: 'htk', shieldJm2: 8e9, hp: 1, fragments: 0, fragKg: 0, seekerNei: 2e-12, cost: 3.0, fuze: 0 },
-  sparrow: { name: 'Sparrow fragmentation', mass: 250, dv: 5000, accel: 25 * G0, ve: 4500, warhead: 'frag', shieldJm2: 4e9, hp: 1, fragments: 1500, fragKg: 0.03, seekerNei: 4e-12, cost: 1.6, fuze: 1500 },
+  seeker?: SeekerKind;           // default 'ir'
+  fov?: number;                  // cosine of the seeker half-angle (default 0.985: 10 degrees)
+  decoys?: number;               // decoys released at the start of the sprint (default 2)
+  /** Two-stage: at the sprint the bus drops away and a kill vehicle with its own delta-v goes on. */
+  kv?: { mass: number; dv: number; accel: number; shieldJm2: number };
+  dummyOnly?: boolean;           // a decoy missile: no warhead, made to look like another missile
+  sigK?: number;                 // boost-plume brightness multiplier (a decoy missile mimics a bigger one)
+  note?: string;                 // one line for the player
+}
+
+export const MISSILES: Record<MissileType, MissileSpec> = {
+  lance: { name: 'Lance hit-to-kill', mass: 450, dv: 6000, accel: 20 * G0, ve: 4500, warhead: 'htk', shieldJm2: 8e9, hp: 1, fragments: 0, fragKg: 0, seekerNei: 2e-12, cost: 3.0, fuze: 0,
+    note: 'Single stage. Spends its reserve on the closing sprint: deadly on slow targets, can run short of divert on crossing ones.' },
+  sparrow: { name: 'Sparrow fragmentation', mass: 250, dv: 5000, accel: 25 * G0, ve: 4500, warhead: 'frag', shieldJm2: 4e9, hp: 1, fragments: 1500, fragKg: 0.03, seekerNei: 4e-12, cost: 1.6, fuze: 1500,
+    note: 'Bursts 1.5 km short into 1,500 fragments: forgiving of aim, weak against armour.' },
+  glaive: { name: 'Glaive two-stage', mass: 700, dv: 5000, accel: 15 * G0, ve: 4500, warhead: 'htk', shieldJm2: 8e9, hp: 1, fragments: 0, fragKg: 0, seekerNei: 2e-12, cost: 4.5, fuze: 0,
+    kv: { mass: 120, dv: 2500, accel: 40 * G0, shieldJm2: 3e9 },
+    note: 'A bus carries a 120 kg kill vehicle to the sprint, then drops away: 2.5 km/s of divert kept for the end game. The kill vehicle is softer under lasers.' },
+  pike: { name: 'Pike imaging-IR', mass: 450, dv: 6000, accel: 20 * G0, ve: 4500, warhead: 'htk', shieldJm2: 8e9, hp: 1, fragments: 0, fragKg: 0, seekerNei: 2e-12, cost: 4.0, fuze: 0,
+    seeker: 'imaging', fov: 0.996,
+    note: 'Imaging seeker: inside 500 km it sees shapes and ignores decoys. Narrow field (5 degrees): needs a good solution.' },
+  harrier: { name: 'Harrier semi-active', mass: 250, dv: 5000, accel: 25 * G0, ve: 4500, warhead: 'frag', shieldJm2: 4e9, hp: 1, fragments: 1500, fragKg: 0.03, seekerNei: 4e-12, cost: 2.0, fuze: 1500,
+    seeker: 'sal', decoys: 0,
+    note: 'Homes on lidar light reflected from the target: a friendly ship must keep its lidar on it to the end (and be heard). Ignores IR decoys.' },
+  wisp: { name: 'Wisp decoy missile', mass: 120, dv: 4000, accel: 20 * G0, ve: 4500, warhead: 'none', shieldJm2: 1e9, hp: 1, fragments: 0, fragKg: 0, seekerNei: 4e-12, cost: 0.5, fuze: 0,
+    dummyOnly: true, decoys: 0, sigK: 3.75,
+    note: 'No warhead. Its plume is made to look like a Lance in boost: mixed into a salvo it draws point-defence fire.' },
 };
+
+/** The spec a missile flies with now: the kill vehicle's after staging. */
+export function missileNow(mtype: MissileType, stage?: number): MissileSpec {
+  const M = MISSILES[mtype];
+  if (stage === 2 && M.kv) return { ...M, mass: M.kv.mass, dv: M.kv.dv, accel: M.kv.accel, shieldJm2: M.kv.shieldJm2 };
+  return M;
+}
 
 export interface Design {
   cls: string;                // class name

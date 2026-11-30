@@ -6,7 +6,7 @@
  * position, not a full Kalman filter.
  */
 import { BODIES, bodyPos, SUN_DIR } from './bodies';
-import { NAVIES, MISSILES } from './components';
+import { NAVIES, MISSILES, missileNow } from './components';
 import { acos, PI, sqrt, asin, cos, sin, abs, atan2 } from './dmath';
 import { detectionProbability, retardedPosition, segmentBlocked } from './physics';
 import { Rng } from './rng';
@@ -139,8 +139,8 @@ export function sensorsTick(w: World, rng: Rng): void {
         if (!m.alive || m.side === side) continue;
         const r = dist(o.p, m.p);
         if (r > 4e7 || !losClear(o.p, m.p, w.t)) continue;
-        const M = MISSILES[m.mtype];
-        const I = m.boost > 0 ? 0.03 * 0.5 * M.mass * M.accel * M.ve / (4 * PI) : 40;
+        const M = missileNow(m.mtype, m.stage);
+        const I = m.boost > 0 ? 0.03 * 0.5 * M.mass * M.accel * M.ve * (M.sigK ?? 1) / (4 * PI) : 40;
         const snr = I / (r * r) / (NEI_SEARCH * clutter(o.p, m.p, w.t));
         if (rng.next() >= detectionProbability(snr) * sensQ) continue;
         const [rp, lag] = retardedPosition(o.p, m.p, m.v);
