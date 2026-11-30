@@ -134,7 +134,7 @@ export interface Score { B: number; R: number; detail: { t: number; side: 'B' | 
 
 export interface World {
   version: string;
-  scenario: 'lagrange' | 'escort';
+  scenario: 'lagrange' | 'escort' | 'taskforce';
   seed: number; t: number; dt: number; rng: [number, number, number, number];
   nextId: number;
   ships: Ship[]; missiles: Missile[]; slugs: Slug[]; decoys: Decoy[]; structs: Structure[];
