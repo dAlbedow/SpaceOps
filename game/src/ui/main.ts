@@ -355,15 +355,22 @@ function rangeRings(g: CanvasRenderingContext2D, s: Ship, W: number, H: number):
     g.beginPath(); g.moveTo(x + Math.cos(a) * R, y - Math.sin(a) * R); g.lineTo(x + Math.cos(a) * (R + l), y - Math.sin(a) * (R + l)); g.stroke();
     if (d % 30 === 0) g.fillText(String(d).padStart(3, '0'), x + Math.cos(a) * (R + 13) - 9, y - Math.sin(a) * (R + 13) + 4);
   }
-  // sensor sweep
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    const a = ((performance.now() / 4000) % 1) * Math.PI * 2;
-    const grd = g.createLinearGradient(x, y, x + Math.cos(a) * R, y + Math.sin(a) * R);
-    grd.addColorStop(0, 'rgba(93,255,168,.0)'); grd.addColorStop(1, 'rgba(93,255,168,.16)');
-    g.fillStyle = 'rgba(93,255,168,.05)';
-    g.beginPath(); g.moveTo(x, y); g.arc(x, y, R, a - 0.35, a); g.closePath(); g.fill();
-    g.strokeStyle = grd; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * R, y + Math.sin(a) * R); g.stroke();
-  }
+  // emission state: only an active lidar sweeps; passive sensors emit nothing
+  const em: string[] = [];
+  if (s.lidar) {
+    em.push('LIDAR ACTIVE · HEARD BY ESM');
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const a = ((performance.now() / 2500) % 1) * Math.PI * 2;
+      g.fillStyle = 'rgba(255,181,71,.07)';
+      g.beginPath(); g.moveTo(x, y); g.arc(x, y, R, a - 0.3, a); g.closePath(); g.fill();
+      g.strokeStyle = 'rgba(255,181,71,.35)'; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * R, y + Math.sin(a) * R); g.stroke();
+    }
+  } else em.push('PASSIVE · NO EMISSIONS');
+  if (!s.radiators) em.push('RADIATORS IN · RUNNING COLD');
+  if (s.thrusting) em.push(s.thrusting === 'kick' ? 'KICK BURN · BRIGHT PLUME' : 'FUSION BURN · PLUME VISIBLE');
+  if (s.transponder) em.push('TRANSPONDER ON');
+  g.font = `10px ${MONO}`;
+  em.forEach((t, i) => { g.fillStyle = /ACTIVE|PLUME|TRANSPONDER/.test(t) ? C.amber : C.phos; g.fillText(t, x - R, y + R + 22 + i * 12); });
 }
 function hud(g: CanvasRenderingContext2D, W: number, H: number, ss: Ship | undefined): void {
   const [cond, col] = condition();
