@@ -106,3 +106,22 @@ Next: mimic-plan balance, operational layer (D19), more navies and scenarios, mu
 - Gate (tools/silent.ts, Atlantic never lights lidar or transponder): QUIET wins 6 of 9 (screen 3/3, mimic 3/3,
   shadow 0/3); DARK the same. Gate met. Silence loses to the shadow raid: emitting is now a real decision.
 - Next: v0.5 Solve the contact (roadmap tab). Open: a UI switch for unresolved groups; mimic balance (v0.8).
+
+## v0.5 Solve the contact (done, branch v0.5-solve-the-contact)
+- 2026-11-30: angles-only passive tracking (world flag `ao`, on for new games; "Classic sensors" in New game keeps v0.4,
+  verified byte-identical by a state hash after 8 h of seed 3). Bearings are scalar Kalman updates that may not move
+  the estimate along the line of sight (otherwise the velocity prior drags it toward the observer). New tracks guess
+  range from brightness (I_REF_SHIP 3 MW/sr: dark ships look far). Range only from geometry (sensors.ts rangeGeometry):
+  triangulation, parallax from the anchor observer's thrust displacement (Ship.tdp/tdv), lidar; applied as a range
+  measurement of that quality, with a floor so the filter never claims more. Tracks coast on prediction when unseen.
+  Missile tracks keep the classic model (point defence untouched).
+- Player tools: 'ping' (lidar for one look, heard), 'assume' (class brightness; aspect-aware after telescope inspection
+  +-25%, else +-60%), solution grade good/fair/poor (2% / 10%) with a hint, on cards, data blocks (S:G / S:P +-60%,
+  CST = coasting) and in Engage (poor solution needs a second click to fire). Keys: L ping; Design tab moved to X.
+- Tutorial: Halyard starts QUIET under player control (ao only); new step "Solve its range". Outcomes unchanged
+  (doctrine 4/4 docks, passive 4/4 boarded).
+- Checks: 102 tests. Gate test: on a poor solution 0 of 4 seekers ever find the target, on a good one 3+ lock.
+  AI tournament with ao: B 7, R 2 (classic 6/3). v0.4 silent gate under ao: still 6/9 (triangulation suffices).
+- Found, not changed: in a clean 1-on-1 the good-solution missiles lock but miss in the terminal phase (closing speed
+  low after a long coast). Worth a look in v0.6/v0.8 balance.
+- Next: v0.6 Deception (decoy drones with fake signatures, transponder spoofing, ESM intercepts).

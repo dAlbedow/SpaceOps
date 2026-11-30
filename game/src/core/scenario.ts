@@ -201,6 +201,8 @@ export function newEscort(seed: number, classic = !AO_DEFAULT): World {
   const hp: V3 = [fp[0] + u[0] * 5e5 - u[1] * 3e5, fp[1] + u[1] * 5e5 + u[0] * 3e5, 0];
   const h = makeShip(w, DESIGNS.Halyard, 'B', 'Halyard', hp, [...fr.v] as V3, 'escort', atan2(u[1], u[0]));
   h.station = { kind: 'ent', id: fr.id, offset: [u[0] * 5e5, u[1] * 5e5, 0] };
+  // v0.5: Halyard starts QUIET under the player's control, so the tutorial can teach ranging (ping)
+  if (!classic) { h.posture = 'quiet'; h.postureBy = 'player'; }
   // the cutter: dark, coasting, 11,000 km off the lane on the Moon side
   const cp: V3 = [fp[0] + u[0] * 0.7e7 + u[1] * 0.9e7, fp[1] + u[1] * 0.7e7 - u[0] * 0.9e7, 0];
   const cv0: V3 = [-N_MOON * cp[1], N_MOON * cp[0], 0]; // co-rotating, like everything else on the lane
