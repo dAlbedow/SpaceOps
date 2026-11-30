@@ -117,6 +117,11 @@ function fitView(): void {
     const h = S.ships.find((x) => x.id === S!.flags.escortShip);
     if (h) { const [x, y] = toView(h.p); view.cx = x + 1.2e7; view.cy = y; view.scale = c.width / devicePixelRatio / 6e7; return; }
   }
+  if (S?.scenario === 'taskforce') {
+    // Trojan Gate: centre on the relay at L4, about 90,000 km across
+    const relay = S.structs.find((x) => x.kind === 'depot');
+    if (relay) { const [x, y] = toView(relay.p); view.cx = x; view.cy = y; view.scale = Math.min(c.width / devicePixelRatio, c.height / devicePixelRatio) / 9e7; return; }
+  }
   view.cx = 2.0e8; view.cy = 0;
   view.scale = Math.min(c.width / devicePixelRatio / 5.4e8, c.height / devicePixelRatio / 2.4e8);
 }
@@ -872,6 +877,7 @@ function zoneResist(cls: string, z: Zone): number {
 }
 const fSpot = (m: number) => m < 1 ? `${(m * 100).toFixed(m < 0.1 ? 1 : 0)} cm` : fD(m);
 const fSec = (x: number) => !isFinite(x) || x > 86400 ? 'never' : x < 1 ? '<1 s' : x < 120 ? `${x.toFixed(0)} s` : x < 7200 ? `${(x / 60).toFixed(0)} min` : `${(x / 3600).toFixed(1)} h`;
+let wdOpen: boolean | null = null; // the player's choice for the Weapons data panel (null: open when a contact is selected)
 const SEEKER_TXT: Record<string, string> = { ir: 'passive IR (decoys work)', imaging: 'imaging IR (sees through decoys inside 500 km)', sal: 'semi-active lidar (needs your lidar on the target)' };
 
 /**
@@ -939,7 +945,7 @@ function weaponDataHTML(s: Ship, t: Track | undefined): string {
         ${M.note ? `<dt>Note</dt><dd class="sub">${esc(M.note)}</dd>` : ''}</dl>`);
     }
   }
-  return `<details class="wdata" ${t ? 'open' : ''}><summary><b>WEAPONS DATA · ${esc(s.name.toUpperCase())}</b>${t ? ` <span class="sub">vs T${t.id} at ${fD(R)}</span>` : ''}</summary>${rows.join('')}</details>`;
+  return `<details class="wdata" ${wdOpen ?? !!t ? 'open' : ''}><summary><b>WEAPONS DATA · ${esc(s.name.toUpperCase())}</b>${t ? ` <span class="sub">vs T${t.id} at ${fD(R)}</span>` : ''}</summary>${rows.join('')}</details>`;
 }
 /** Range at which a laser still beats the ablation threshold by a useful margin (2e7 W/m^2). */
 function laserReach(beam: number, lambda: number, D: number): number {
@@ -1041,8 +1047,9 @@ function objHTML(): string {
   ev.sort((a, b) => a[0] - b[0]);
   const tl = ev.slice(0, 14).map(([t, m]) => `<tr><td class="sub">${fT(t)}</td><td>${esc(m)}</td></tr>`).join('');
   const sc = S.score.detail.slice(-12).reverse().map((d) => `<tr><td class="sub">${fT(d.t)}</td><td style="color:${NAVIES[d.side].color}">${d.pts > 0 ? '+' : ''}${d.pts}</td><td>${esc(d.why)}</td></tr>`).join('');
-  return `<h3>Lagrange Watch</h3><p>${esc(S.brief)}</p>
-  <dl class="kv"><dt>Depot</dt><dd>${depot.hp.toFixed(0)}% · your armed ships within 5,000 km: ${near} · hostile: ${hostNear}</dd><dt>Control</dt><dd>${NAVIES.B.short} ${S.control.B} h · ${NAVIES.R.short} ${S.control.R} h</dd>
+  const tf = S.scenario === 'taskforce';
+  return `<h3>${tf ? 'Trojan Gate' : 'Lagrange Watch'}</h3><p>${esc(S.brief)}</p>
+  <dl class="kv"><dt>${tf ? 'Relay' : 'Depot'}</dt><dd>${tf ? '' : depot.hp.toFixed(0) + '% · '}your armed ships within 5,000 km: ${near} · hostile: ${hostNear}</dd><dt>Control</dt><dd>${NAVIES.B.short} ${S.control.B} h · ${NAVIES.R.short} ${S.control.R} h</dd>
   <dt>Time left</dt><dd>${((S.endT - S.t) / 3600).toFixed(1)} h</dd><dt>Score</dt><dd>${S.score.B} : ${S.score.R}</dd></dl>
   ${interrupts.length ? `<h3>Interrupts</h3><table>${interrupts.slice(0, 8).map((x) => `<tr><td class="sub">${fT(x.t)}</td><td>${esc(x.why)}</td></tr>`).join('')}</table>` : ''}
   <h3>Timeline (predicted)</h3><table>${tl}</table><h3>Recent scoring</h3><table>${sc}</table>`;
@@ -1065,7 +1072,7 @@ function act(a: string, arg?: string): void {
     case 'selTrack': sel = { kind: 'track', id: Number(arg) }; renderPane(true); return;
     case 'speed': host.send({ type: 'speed', x: Number(arg) }); return;
   }
-  if (S.over && !['startTutorial', 'startLagrange', 'tutHide', 'centerOn', 'newGame', 'save', 'load', 'exportReplay', 'replay', 'dzReset'].includes(a)) return;
+  if (S.over && !['startTutorial', 'startLagrange', 'startTaskForce', 'tutHide', 'centerOn', 'newGame', 'save', 'load', 'exportReplay', 'replay', 'dzReset'].includes(a)) return;
   switch (a) {
     case 'doctrine': if (s) send({ c: 'order', ship: s.id, order: { type: 'doctrine' } }); break;
     case 'coast': if (s) send({ c: 'order', ship: s.id, order: { type: 'coast' } }); break;
@@ -1187,6 +1194,7 @@ function act(a: string, arg?: string): void {
     case 'tutPrev': tutStep = Math.max(0, tutStep - 1); renderPane(true); break;
     case 'startTutorial': startScenario('escort'); break;
     case 'startLagrange': startScenario('lagrange'); break;
+    case 'startTaskForce': startScenario('taskforce'); break;
     case 'newGame': newGame(); break;
     case 'save': host.send({ type: 'save' }); break;
     case 'exportReplay': host.send({ type: 'exportReplay' }); break;
@@ -1280,7 +1288,7 @@ function dbHTML(): string {
 }
 function gameHTML(): string {
   const seed = S?.seed ?? 1;
-  return `<h3>New game</h3><div class="row">Scenario <select id="g-scen"><option value="lagrange">Lagrange Watch (48 h)</option><option value="escort" ${S?.scenario === 'escort' ? 'selected' : ''}>Tutorial: First Watch (escort, 10 h)</option></select></div><div class="row">Seed <input id="g-seed" type="number" value="${seed}" style="width:90px"><button data-act="rndSeed">🎲</button></div>
+  return `<h3>New game</h3><div class="row">Scenario <select id="g-scen"><option value="lagrange">Lagrange Watch (48 h)</option><option value="taskforce" ${S?.scenario === 'taskforce' ? 'selected' : ''}>Trojan Gate: task-force battle (36 h)</option><option value="escort" ${S?.scenario === 'escort' ? 'selected' : ''}>Tutorial: First Watch (escort, 10 h)</option></select></div><div class="row">Seed <input id="g-seed" type="number" value="${seed}" style="width:90px"><button data-act="rndSeed">🎲</button></div>
   <div class="row">Play as <select id="g-side"><option value="B">${NAVIES.B.short} (defend)</option><option value="R">${NAVIES.R.short} (attack)</option></select></div>
   <div class="row">Meridian plan <select id="g-coa"><option value="">Hidden (random)</option>${Object.entries(COAS).map(([k, v]) => `<option value="${k}">${esc(v.name)}</option>`).join('')}</select></div>
   <p class="sub">Custom designs from the Design tab: ${Object.keys(customDesigns).length ? esc(Object.keys(customDesigns).join(', ')) : 'none'}.</p>
@@ -1292,14 +1300,14 @@ function gameHTML(): string {
   <div class="row"><button data-act="exportReplay" title="Seed plus your orders: replays exactly">Export replay</button><button data-act="replay">Watch replay…</button></div>
   <p class="sub">Engine: ${host.mode === 'worker' ? 'Web Worker' : 'main thread'} · deterministic maths, so a seed plus orders always replays the same battle.</p>`;
 }
-function startScenario(sc: 'escort' | 'lagrange'): void {
+function startScenario(sc: 'escort' | 'lagrange' | 'taskforce'): void {
   trails.clear(); sel = null; debriefShown = false; planPath = []; planResult = null; S = null; tutStep = 0; tutHidden = false; interrupts.length = 0; lastShipSel = null; lastTrackSel = null; engReport = null; node = null;
   host.send({ type: 'new', seed: Math.floor(Math.random() * 1e6), player: 'B', scenario: sc, designs: customDesigns });
   $('#ov').classList.remove('show');
   setTimeout(showBrief, 200);
 }
 function newGame(): void {
-  const scen = ((document.getElementById('g-scen') as HTMLSelectElement | null)?.value ?? 'lagrange') as 'escort' | 'lagrange';
+  const scen = ((document.getElementById('g-scen') as HTMLSelectElement | null)?.value ?? 'lagrange') as 'escort' | 'lagrange' | 'taskforce';
   tutStep = 0; tutHidden = false; interrupts.length = 0; lastShipSel = null; lastTrackSel = null; engReport = null; node = null;
   const seed = Number((document.getElementById('g-seed') as HTMLInputElement | null)?.value ?? Math.floor(Math.random() * 1e6));
   const player = ((document.getElementById('g-side') as HTMLSelectElement | null)?.value ?? 'B') as 'B' | 'R';
@@ -1314,7 +1322,7 @@ function showBrief(): void {
   if (!S) { setTimeout(showBrief, 100); return; }
   const ov = $('#ov');
   const tut = S.scenario === 'escort';
-  ov.innerHTML = `<div class="card"><h1>${tut ? 'First Watch' : 'Lagrange Watch'}</h1><p class="sub">SpaceOps v0.5 · ${tut ? 'tutorial · ' : ''}cislunar space, the 2250s · seed ${S.seed}</p>
+  ov.innerHTML = `<div class="card"><h1>${tut ? 'First Watch' : S.scenario === 'taskforce' ? 'Trojan Gate' : 'Lagrange Watch'}</h1><p class="sub">SpaceOps v0.6 · ${tut ? 'tutorial · ' : ''}cislunar space, the 2250s · seed ${S.seed}</p>
   <p>${esc(S.brief)}</p>
   <h2>How it works</h2><ul>
   <li>Time is <b>turn-based</b>: +30 s … +1 day run until the time is up or something happens (a new contact, a launch, a hit, an arrival). Continuous speeds are there too.</li>
@@ -1323,7 +1331,7 @@ function showBrief(): void {
   <li>The map is in the <b>rotating frame</b> (Earth–Moon line fixed), so L-points stand still. Contacts are light-delayed and uncertain; the Moon hides what is behind it.</li>
   <li><b>Range</b>: passive sensors measure angles, not range. A new contact's range is a guess from its brightness (a dark ship looks farther than it is). Get a real range by a second ship looking from another angle, by burning across the line of sight, by a lidar <b>ping</b> (L, heard by the enemy) or by assuming its class. Contact cards grade the <b>solution</b>: missiles fired on a poor one search in the wrong place.</li><li><b>Emissions</b>: every ship has a posture (D dark, Q quiet, A active, G battle). Deployed radiators and lidar can be seen or heard hundreds of thousands of km away; running dark fills the heat sink, which vents on its own at 90%. The Ship tab shows where each contact probably sees you.</li><li>Hold the depot within 5,000 km. Strict ROE: only contacts identified Hostile may be engaged.</li></ul>
   <p class="sub">Keys: Space pause · 1–6 speed · B side bar · Tab cycle ships · wheel zoom · drag pan · Shift-drag ruler · R rotating/inertial frame.</p>
-  <div class="row"><button class="big on" id="go">${tut ? 'Begin the tutorial' : 'Begin (paused)'}</button>${tut ? '<button data-act="startLagrange">Skip to Lagrange Watch</button>' : '<button data-act="startTutorial">Play the tutorial first</button>'}</div></div>`;
+  <div class="row"><button class="big on" id="go">${tut ? 'Begin the tutorial' : 'Begin (paused)'}</button>${tut ? '<button data-act="startLagrange">Skip to Lagrange Watch</button>' : '<button data-act="startTutorial">Play the tutorial first</button>'}${S.scenario === 'lagrange' ? '<button data-act="startTaskForce">Task-force battle: Trojan Gate</button>' : ''}</div></div>`;
   ov.classList.add('show');
   $('#go').onclick = () => { ov.classList.remove('show'); setTab(tut ? 'ship' : 'obj'); };
 }
@@ -1339,7 +1347,7 @@ function showDebrief(): void {
   const k = (x: string) => Math.round(st[x] ?? 0);
   const ov = $('#ov');
   ov.innerHTML = `<div class="card"><h1>After-action review</h1><p><b>${esc(S.result)}</b></p>
-  ${S.scenario === 'escort' ? '<p>First Watch: you escorted Marigold against a boarding cutter. Try Lagrange Watch next (Game → New game).</p>' : ''}<p ${S.scenario === 'escort' ? 'hidden' : ''}>The Meridian plan was: <b>${esc(COAS[S.coa as CoaId]?.name ?? S.coa)}</b>. ${P === 'B' ? `Your intelligence said: ${esc(COAS[S.intel as CoaId]?.name ?? '')}${S.intel === S.coa ? ' (correct)' : ' (wrong)'}.` : ''}</p>
+  ${S.scenario === 'escort' ? '<p>First Watch: you escorted Marigold against a boarding cutter. Try Lagrange Watch next (Game → New game).</p>' : ''}<p ${S.scenario !== 'lagrange' ? 'hidden' : ''}>The Meridian plan was: <b>${esc(COAS[S.coa as CoaId]?.name ?? S.coa)}</b>. ${P === 'B' ? `Your intelligence said: ${esc(COAS[S.intel as CoaId]?.name ?? '')}${S.intel === S.coa ? ' (correct)' : ' (wrong)'}.` : ''}</p>
   <h2>Truth vs picture</h2><table><tr><th>Enemy ship</th><th>Class</th><th>Fate</th><th>What you believed at the end</th></tr>${rows}</table>
   <h2>Exchange</h2><p>Missiles launched: ${NAVIES.B.short} ${k('launch:B:lance') + k('launch:B:sparrow')}, ${NAVIES.R.short} ${k('launch:R:lance') + k('launch:R:sparrow')}. Missiles and decoys killed by point defence: ${NAVIES.B.short} ${k('pdLaser:B') + k('flak:B')}, ${NAVIES.R.short} ${k('pdLaser:R') + k('flak:R')}. Hits: ${NAVIES.B.short} ${k('htk:B') + k('frag:B') + k('slugHit:B')}, ${NAVIES.R.short} ${k('htk:R') + k('frag:R') + k('slugHit:R')}.</p>
   <h2>Scoring</h2><table>${S.score.detail.filter((d) => Math.abs(d.pts) > 10).map((d) => `<tr><td class="sub">${fT(d.t)}</td><td style="color:${NAVIES[d.side].color}">${d.pts > 0 ? '+' : ''}${d.pts}</td><td>${esc(d.why)}</td></tr>`).join('')}</table>
@@ -1464,6 +1472,7 @@ function setupInput(): void {
     if (el.id === 'nd-d') node.drive = el.value as DriveSel;
     const r = document.getElementById('nd-res'); if (r) r.innerHTML = nodeReadout();
   });
+  document.addEventListener('toggle', (e) => { const el = e.target as HTMLDetailsElement; if (el.classList?.contains('wdata')) wdOpen = el.open; }, true);
   document.addEventListener('change', (e) => {
     const el = e.target as HTMLInputElement;
     if (el.dataset.assume && S && el.value) {

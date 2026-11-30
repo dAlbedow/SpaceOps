@@ -18,7 +18,7 @@ import { escortObjectives } from './escortRules';
 import { emconDefaults, emconTick, setPosture, DEFAULT_RULES } from './emcon';
 import { assumeClass } from './solution';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.6.0';
 export const DEPOT_RADIUS = 5e6; // m: armed presence within this range controls the depot
 
 export function makeShip(w: World, design: Design, side: Side, name: string, p: V3, v: V3, role: string, heading = 0): Ship {
